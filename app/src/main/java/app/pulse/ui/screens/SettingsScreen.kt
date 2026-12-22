@@ -1,5 +1,9 @@
 package app.pulse.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -36,12 +40,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.pulse.core.AppSettings
+import app.pulse.ui.components.tick
 import app.pulse.ui.theme.Bg1
 import app.pulse.ui.theme.Bg3
 import app.pulse.ui.theme.Bg4
@@ -66,6 +73,10 @@ fun SettingsScreen(
     onSetWifi: (Boolean) -> Unit,
     onSetPreferVideo: (Boolean) -> Unit,
     onSetMax: (Int) -> Unit,
+    onSetStreamKbps: (Int) -> Unit,
+    onSetStreamHeight: (Int) -> Unit,
+    onSetDownloadHeight: (Int) -> Unit,
+    version: String,
     downloadLocation: String,
     locationPresets: List<String>,
     selectedPreset: String?,
@@ -115,7 +126,7 @@ fun SettingsScreen(
                 // Where finished downloads are saved: a preset shared-storage folder, or any folder via the system picker.
                 var showLocations by remember { mutableStateOf(false) }
                 ValueRow("Download location", downloadLocation) { showLocations = !showLocations }
-                if (showLocations) {
+                AnimatedVisibility(showLocations) { Column {
                     locationPresets.forEachIndexed { i, p ->
                         Divider()
                         ChoiceRow(p, if (i == 0) "Default" else null, selected = p == selectedPreset) { onPickPreset(p) }
@@ -126,11 +137,11 @@ fun SettingsScreen(
                         "New downloads go here. Songs you've already downloaded stay where they are.",
                         color = Tx3, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.padding(start = 28.dp, end = 16.dp, bottom = 12.dp),
                     )
-                }
+                } }
                 Divider()
                 ValueRow("Default format", if (s.defaultVideo) "Video (MP4)" else "Audio (M4A)") { onSetVideo(!s.defaultVideo) }
                 Divider()
-                ValueRow("Default quality", "Maximum available") {}
+                PickRow("Video quality", HEIGHTS, s.downloadHeight, onSetDownloadHeight)
                 Divider()
                 ToggleRow("Audio-only downloads", !s.defaultVideo) { onSetVideo(!it) }
                 Divider()
@@ -153,7 +164,9 @@ fun SettingsScreen(
 
             Section("PLAYBACK & STREAMING")
             Card {
-                ValueRow("Streaming quality", "High (256 kbps)") {}
+                PickRow("Sound quality", SOUND, s.streamKbps, onSetStreamKbps)
+                Divider()
+                PickRow("Video quality", HEIGHTS, s.streamHeight, onSetStreamHeight)
                 Divider()
                 ToggleRow("Prefer video when streaming", s.preferVideoStreaming) { onSetPreferVideo(it) }
                 Divider()
@@ -171,14 +184,9 @@ fun SettingsScreen(
 
             Section("STORAGE")
             Card {
-                Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Downloaded tracks", color = Tx0, fontSize = 15.sp)
-                        Text("$completedDownloads", color = Tx0, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                    Box(Modifier.fillMaxWidth().padding(top = 10.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(Line08)) {
-                        Box(Modifier.fillMaxWidth(if (completedDownloads > 0) 0.6f else 0.02f).height(4.dp).background(Red))
-                    }
+                Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Downloaded tracks", color = Tx0, fontSize = 15.sp)
+                    Text("$completedDownloads", color = Tx0, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
 
@@ -190,7 +198,7 @@ fun SettingsScreen(
                         Spacer(Modifier.width(5.dp))
                         Box(Modifier.padding(bottom = 4.dp).size(5.dp).clip(CircleShape).background(Red))
                     }
-                    Text("Version 0.12.8", color = Tx2, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+                    Text("Version $version", color = Tx2, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
                     Text("A native, ad-free player", color = Tx3, fontSize = 12.sp)
                 }
             }
@@ -224,6 +232,23 @@ fun SettingsScreen(
     }
 }
 
+private val HEIGHTS = listOf(1080 to "1080p", 720 to "720p", 480 to "480p", 360 to "360p")
+private val SOUND = listOf(Int.MAX_VALUE to "High (best there is)", 130 to "Normal (up to 130 kbps)", 70 to "Data saver (up to 70 kbps)")
+
+/** A ValueRow that unfolds its choices. */
+@Composable private fun PickRow(title: String, options: List<Pair<Int, String>>, selected: Int, onPick: (Int) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    ValueRow(title, options.firstOrNull { it.first == selected }?.second?.substringBefore(" (") ?: "$selected") { open = !open }
+    AnimatedVisibility(open) {
+        Column {
+            options.forEach { (value, label) ->
+                Divider()
+                ChoiceRow(label, null, selected = value == selected) { onPick(value); open = false }
+            }
+        }
+    }
+}
+
 /** One option of an expanded ValueRow: indented, with a check on the selected one. */
 @Composable private fun ChoiceRow(title: String, subtitle: String?, selected: Boolean, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable { onClick() }.padding(start = 28.dp, end = 16.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -238,11 +263,11 @@ fun SettingsScreen(
 @Composable private fun ToggleRow(title: String, on: Boolean, onToggle: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(title, color = Tx0, fontSize = 15.sp, modifier = Modifier.weight(1f))
-        Box(
-            Modifier.size(48.dp, 28.dp).clip(RoundedCornerShape(99.dp)).background(if (on) Red else Bg4).clickable { onToggle(!on) }.padding(2.dp),
-            contentAlignment = if (on) Alignment.CenterEnd else Alignment.CenterStart,
-        ) {
-            Box(Modifier.size(24.dp).clip(CircleShape).background(if (on) OnRed else Tx1))
+        val t by animateFloatAsState(if (on) 1f else 0f, spring(0.65f, 500f), label = "toggle")
+        val track by animateColorAsState(if (on) Red else Bg4, label = "toggleTrack")
+        val view = LocalView.current
+        Box(Modifier.size(48.dp, 28.dp).clip(RoundedCornerShape(99.dp)).background(track).clickable { view.tick(); onToggle(!on) }.padding(2.dp)) {
+            Box(Modifier.size(24.dp).graphicsLayer { translationX = t * 20.dp.toPx() }.clip(CircleShape).background(if (on) OnRed else Tx1))
         }
     }
 }

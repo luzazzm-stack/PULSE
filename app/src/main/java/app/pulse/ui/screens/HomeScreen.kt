@@ -29,7 +29,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
@@ -42,6 +41,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,13 +51,17 @@ import androidx.compose.ui.unit.sp
 import app.pulse.HomeState
 import app.pulse.core.HomeCard
 import app.pulse.core.HomeShelf
+import app.pulse.core.MoodCategory
 import app.pulse.core.StreamItem
 import app.pulse.ui.components.AnimSpecs
+import app.pulse.ui.components.LocalCoverFlight
 import app.pulse.ui.components.PlayingBars
 import app.pulse.ui.components.ShimmerHost
 import app.pulse.ui.components.SkeletonBox
 import app.pulse.ui.components.SkeletonShelf
 import app.pulse.ui.components.Thumb
+import app.pulse.ui.components.bouncyClick
+import app.pulse.ui.components.rectInRoot
 import app.pulse.ui.theme.Bg3
 import app.pulse.ui.theme.OnRed
 import app.pulse.ui.theme.Red
@@ -65,10 +70,8 @@ import app.pulse.ui.theme.Tx1
 import app.pulse.ui.theme.Tx2
 import app.pulse.ui.theme.Tx3
 
-private val CHIPS = listOf("All", "Music", "Podcasts", "Downloaded")
-
-/** Pill widths mirroring the real chip labels above ("All", "Music", "Podcasts", "Downloaded"). */
-private val SkeletonChipWidths = listOf(48.dp, 64.dp, 82.dp, 100.dp)
+/** Pill widths like the real chips' ("Downloaded", then a few moods). */
+private val SkeletonChipWidths = listOf(100.dp, 64.dp, 86.dp, 82.dp)
 
 /** Skeleton -> content swap: the leaving side just fades; the arriving side rises in. */
 private val ContentSwapExit: ExitTransition = fadeOut(AnimSpecs.fast())
@@ -83,10 +86,12 @@ fun HomeScreen(
     onRetry: () -> Unit,
     onSettings: () -> Unit,
     onOpenDownloads: () -> Unit,
+    onHistory: () -> Unit,
+    moods: List<MoodCategory>,
+    onOpenMood: (MoodCategory) -> Unit,
     sessionExpired: Boolean,
     onReconnect: () -> Unit,
 ) {
-    var selectedChip by remember { mutableStateOf(0) }
     val greeting = remember {
         when (java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)) {
             in 5..11 -> "Good morning"
@@ -98,11 +103,10 @@ fun HomeScreen(
         // header — greeting + notifications / history / settings
         Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(greeting, color = Tx0, fontSize = 22.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp, modifier = Modifier.weight(1f))
-            Icon(Icons.Rounded.NotificationsNone, "notifications", tint = Tx1, modifier = Modifier.size(24.dp))
-            Spacer(Modifier.width(8.dp))
-            Icon(Icons.Rounded.History, "history", tint = Tx1, modifier = Modifier.size(24.dp))
-            Spacer(Modifier.width(8.dp))
-            Box(Modifier.size(30.dp).clickable { onSettings() }, contentAlignment = Alignment.Center) {
+            Box(Modifier.size(42.dp).bouncyClick(CircleShape) { onHistory() }, contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.History, "history", tint = Tx1, modifier = Modifier.size(24.dp))
+            }
+            Box(Modifier.size(42.dp).bouncyClick(CircleShape) { onSettings() }, contentAlignment = Alignment.Center) {
                 Icon(Icons.Rounded.Settings, "settings", tint = Tx1, modifier = Modifier.size(24.dp))
             }
         }
@@ -122,9 +126,8 @@ fun HomeScreen(
                 Column(Modifier.fillMaxSize()) {
                     // chips
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CHIPS.forEachIndexed { i, c ->
-                            Chip(c, active = i == selectedChip) { if (i == 3) onOpenDownloads() else selectedChip = i }
-                        }
+                        Chip("Downloaded", onOpenDownloads)
+                        moods.forEach { m -> Chip(m.name) { onOpenMood(m) } }
                     }
                     Spacer(Modifier.height(8.dp))
 
@@ -135,9 +138,6 @@ fun HomeScreen(
                                 Text(state.error ?: "Couldn't load home.", color = Tx3, fontSize = 13.sp, textAlign = TextAlign.Center)
                                 Spacer(Modifier.size(12.dp))
                                 Text("Retry", color = OnRed, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clip(RoundedCornerShape(99.dp)).background(Red).clickable { onRetry() }.padding(horizontal = 20.dp, vertical = 8.dp))
-                            }
-                            selectedChip == 2 -> Box(Modifier.align(Alignment.Center).padding(32.dp)) {
-                                Text("No podcasts yet — PULSE is all music for now.", color = Tx3, fontSize = 13.sp, textAlign = TextAlign.Center)
                             }
                             else -> {
                                 val quick = remember(state.shelves) { remember_quick(state.shelves) }
@@ -220,11 +220,13 @@ private fun QuickPicks(cards: List<HomeCard>, currentUrl: String?, onPlay: (List
 @Composable
 private fun QuickTile(card: HomeCard, currentUrl: String?, modifier: Modifier, onClick: () -> Unit) {
     val isCurrent = card.playable && currentUrl != null && card.toStreamItem().url == currentUrl
+    val flight = LocalCoverFlight.current
+    var cover by remember { mutableStateOf<LayoutCoordinates?>(null) }
     Row(
-        modifier.height(56.dp).clip(RoundedCornerShape(8.dp)).background(Bg3).clickable { onClick() },
+        modifier.height(56.dp).bouncyClick(RoundedCornerShape(8.dp), 0.96f) { if (!card.playable) flight?.launch(card.thumbnailUrl, cover?.takeIf { it.isAttached }?.rectInRoot()); onClick() }.background(Bg3),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Thumb(card.thumbnailUrl, Modifier.size(56.dp), 0.dp)
+        Thumb(card.thumbnailUrl, Modifier.size(56.dp).onGloballyPositioned { cover = it }, 0.dp)
         Text(card.title, color = Tx0, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 8.dp))
         if (isCurrent) {
             PlayingBars(playing = true)
@@ -252,8 +254,10 @@ private fun Shelf(shelf: HomeShelf, currentUrl: String?, onPlay: (List<StreamIte
 @Composable
 private fun Card(card: HomeCard, currentUrl: String?, onClick: () -> Unit) {
     val isCurrent = card.playable && currentUrl != null && card.toStreamItem().url == currentUrl
-    Column(Modifier.width(150.dp).clickable { onClick() }) {
-        Box(Modifier.size(150.dp)) {
+    val flight = LocalCoverFlight.current
+    var cover by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    Column(Modifier.width(150.dp).bouncyClick(RoundedCornerShape(8.dp), 0.95f) { if (!card.playable) flight?.launch(card.thumbnailUrl, cover?.takeIf { it.isAttached }?.rectInRoot()); onClick() }) {
+        Box(Modifier.size(150.dp).onGloballyPositioned { cover = it }) {
             Thumb(card.thumbnailUrl, Modifier.size(150.dp), 8.dp)
             if (isCurrent) {
                 Box(Modifier.size(150.dp).clip(RoundedCornerShape(8.dp)).border(2.dp, Red, RoundedCornerShape(8.dp)))
@@ -269,9 +273,9 @@ private fun Card(card: HomeCard, currentUrl: String?, onClick: () -> Unit) {
 }
 
 @Composable
-private fun Chip(label: String, active: Boolean, onClick: () -> Unit) {
+private fun Chip(label: String, onClick: () -> Unit) {
     Text(
-        label, color = if (active) OnRed else Tx0, fontSize = 13.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
-        modifier = Modifier.height(32.dp).clip(RoundedCornerShape(99.dp)).background(if (active) Red else Bg3).clickable { onClick() }.padding(horizontal = 14.dp, vertical = 6.dp),
+        label, color = Tx0, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.height(32.dp).bouncyClick(RoundedCornerShape(99.dp)) { onClick() }.background(Bg3).padding(horizontal = 14.dp, vertical = 6.dp),
     )
 }

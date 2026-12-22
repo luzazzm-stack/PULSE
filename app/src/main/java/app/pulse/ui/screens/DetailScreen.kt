@@ -39,8 +39,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -50,12 +52,15 @@ import androidx.compose.ui.unit.sp
 import app.pulse.core.BrowseResult
 import app.pulse.core.StreamItem
 import app.pulse.core.secToClock
+import app.pulse.core.sharpCover
 import app.pulse.ui.components.AnimSpecs
+import app.pulse.ui.components.LocalCoverFlight
 import app.pulse.ui.components.PlayingBars
 import app.pulse.ui.components.ShimmerHost
 import app.pulse.ui.components.SkeletonBox
 import app.pulse.ui.components.SkeletonRow
 import app.pulse.ui.components.Thumb
+import app.pulse.ui.components.rectInRoot
 import app.pulse.ui.theme.Bg0
 import app.pulse.ui.theme.Bg3
 import app.pulse.ui.theme.OnRed
@@ -116,7 +121,7 @@ fun DetailScreen(
                     if (res == null) Box(Modifier.fillMaxSize()) else {
                         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 150.dp)) {
                             item {
-                                Box(Modifier.fillMaxWidth().height(360.dp)) {
+                                Box(Modifier.fillMaxWidth()) {
                                     val ctx = LocalContext.current
                                     val backdrop = remember(res.thumbnailUrl) {
                                         ImageRequest.Builder(ctx).data(res.thumbnailUrl).crossfade(200).build()
@@ -124,7 +129,7 @@ fun DetailScreen(
                                     AsyncImage(model = backdrop, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize().blur(60.dp))
                                     Box(Modifier.matchParentSize().background(Color(0xCC000000)))
                                     Column(Modifier.fillMaxWidth().statusBarsPadding().padding(top = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Thumb(res.thumbnailUrl, Modifier.size(176.dp), 12.dp)
+                                        HeroCover(res.thumbnailUrl)
                                         Spacer(Modifier.height(14.dp))
                                         Text(res.title, color = Tx0, fontSize = 21.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 24.dp))
                                         if (res.subtitle.isNotBlank()) Text(res.subtitle, color = Tx1, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp))
@@ -169,14 +174,29 @@ fun DetailScreen(
     }
 }
 
+/**
+ * The page's cover. When the page was opened from a cover on another page, that cover lands here: it is shown until
+ * [url] (sharper) has loaded, and this spot stays empty while it is still in the air.
+ */
+@Composable
+private fun HeroCover(url: String?) {
+    val flight = LocalCoverFlight.current
+    Box(
+        Modifier.size(176.dp).onGloballyPositioned { flight?.landAt(it.rectInRoot()) }.graphicsLayer { alpha = if (flight?.flying == true) 0f else 1f },
+    ) {
+        Thumb(flight?.url ?: sharpCover(url), Modifier.matchParentSize(), 12.dp)
+        if (url != null && flight?.url != null) AsyncImage(sharpCover(url), null, Modifier.matchParentSize().clip(RoundedCornerShape(12.dp)), contentScale = ContentScale.Crop)
+    }
+}
+
 /** Skeleton page shown while browse() is in flight — mirrors the real header + track list. */
 @Composable
 private fun DetailSkeleton() {
     ShimmerHost(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            Box(Modifier.fillMaxWidth().height(360.dp)) {
+            Box(Modifier.fillMaxWidth()) {
                 Column(Modifier.fillMaxWidth().statusBarsPadding().padding(top = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    SkeletonBox(Modifier.size(176.dp), RoundedCornerShape(12.dp))
+                    if (LocalCoverFlight.current?.url != null) HeroCover(null) else SkeletonBox(Modifier.size(176.dp), RoundedCornerShape(12.dp))
                     Spacer(Modifier.height(18.dp))
                     SkeletonBox(Modifier.width(210.dp).height(18.dp), RoundedCornerShape(5.dp))
                     Spacer(Modifier.height(10.dp))

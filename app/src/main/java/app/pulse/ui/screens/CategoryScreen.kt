@@ -29,10 +29,16 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -42,9 +48,12 @@ import app.pulse.core.HomeCard
 import app.pulse.core.HomeShelf
 import app.pulse.core.StreamItem
 import app.pulse.ui.components.AnimSpecs
+import app.pulse.ui.components.LocalCoverFlight
 import app.pulse.ui.components.ShimmerHost
 import app.pulse.ui.components.SkeletonShelf
 import app.pulse.ui.components.Thumb
+import app.pulse.ui.components.bouncyClick
+import app.pulse.ui.components.rectInRoot
 import app.pulse.ui.theme.Bg0
 import app.pulse.ui.theme.OnRed
 import app.pulse.ui.theme.Red
@@ -155,8 +164,10 @@ private fun CategoryShelf(shelf: HomeShelf, currentUrl: String?, onPlay: (List<S
 @Composable
 private fun CategoryCard(card: HomeCard, currentUrl: String?, onClick: () -> Unit) {
     val isCurrent = card.playable && currentUrl != null && card.toStreamItem().url == currentUrl
-    Column(Modifier.width(150.dp).clickable { onClick() }) {
-        Box(Modifier.size(150.dp)) {
+    val flight = LocalCoverFlight.current
+    var cover by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    Column(Modifier.width(150.dp).bouncyClick(RoundedCornerShape(8.dp), 0.95f) { if (!card.playable) flight?.launch(card.thumbnailUrl, cover?.takeIf { it.isAttached }?.rectInRoot()); onClick() }) {
+        Box(Modifier.size(150.dp).onGloballyPositioned { cover = it }) {
             Thumb(card.thumbnailUrl, Modifier.size(150.dp), 8.dp)
             if (isCurrent) {
                 Box(Modifier.size(150.dp).clip(RoundedCornerShape(8.dp)).border(2.dp, Red, RoundedCornerShape(8.dp)))

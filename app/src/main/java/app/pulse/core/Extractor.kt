@@ -34,16 +34,19 @@ object Extractor {
     fun streamInfo(url: String): StreamData {
         val info = StreamInfo.getInfo(yt, url)
         val audio = info.audioStreams.filter { it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }.map { it.toOption() }
-        val audioUrl = bestAudio(audio)?.url
+        val audioUrl = bestAudio(audio, Quality.streamKbps)?.url
         val m4aUrl = bestAudio(audio.filter { it.m4a })?.url
-        val videoUrl = info.videoStreams
-            .filter { it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
-            .maxByOrNull { it.resolution.heightValue() }
-            ?.content
-        val videoOnly = bestVideoOnly(
-            info.videoOnlyStreams.filter { it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
-                .map { VideoOption(it.content, it.codec.orEmpty(), it.resolution.heightValue(), it.fps, it.bitrate) },
-        )
+        val muxed = info.videoStreams.filter { it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
+        val pictures = info.videoOnlyStreams.filter { it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
+            .map { VideoOption(it.content, it.codec.orEmpty(), it.resolution.heightValue(), it.fps, it.bitrate) }
+        // One file with both, or the separate picture: whichever is sharper within the chosen quality.
+        fun pick(maxHeight: Int, sound: String?): Pair<String?, String?> {
+            val both = muxed.filter { it.resolution.heightValue() <= maxHeight }.maxByOrNull { it.resolution.heightValue() } ?: muxed.minByOrNull { it.resolution.heightValue() }
+            val picture = bestVideoOnly(pictures, maxHeight).takeIf { sound != null }
+            return if (both != null && (picture == null || both.resolution.heightValue() >= picture.height)) both.content to null else null to picture?.url
+        }
+        val (videoUrl, videoOnlyUrl) = pick(Quality.streamHeight, audioUrl)
+        val (dlVideoUrl, dlVideoOnlyUrl) = pick(Quality.downloadHeight, m4aUrl)
         return StreamData(
             url = url,
             title = info.name,
@@ -53,7 +56,9 @@ object Extractor {
             audioUrl = audioUrl,
             videoUrl = videoUrl,
             m4aUrl = m4aUrl,
-            videoOnlyUrl = videoOnly?.url,
+            videoOnlyUrl = videoOnlyUrl,
+            dlVideoUrl = dlVideoUrl,
+            dlVideoOnlyUrl = dlVideoOnlyUrl,
         )
     }
 

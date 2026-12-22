@@ -80,13 +80,6 @@ object AnimSpecs {
     /** 250 ms tween — enters, larger moves. */
     fun <T> normal(): TweenSpec<T> = tween(NormalMs, easing = Ease)
 
-    /** Gentle no-overshoot spring for big translations (NowPlaying slide-up). */
-    val gentleOffset: SpringSpec<IntOffset> = spring(
-        dampingRatio = Spring.DampingRatioNoBouncy,
-        stiffness = Spring.StiffnessMediumLow,
-        visibilityThreshold = IntOffset.VisibilityThreshold,
-    )
-
     /** Emphasized spring with a slight overshoot — the mini-player "pop". */
     val emphasizedSize: SpringSpec<IntSize> = spring(
         dampingRatio = Spring.DampingRatioLowBouncy,
@@ -96,12 +89,8 @@ object AnimSpecs {
 
     // ---- Canonical enter/exit pairs (immutable, safe to share) ----
 
-    /** Full-screen player: slide up from the bottom / slide back down. Opaque content — no fade. */
-    val nowPlayingEnter: EnterTransition = slideInVertically(gentleOffset) { it }
-    val nowPlayingExit: ExitTransition = slideOutVertically(normal()) { it }
-
-    /** Bottom sheets: the scrim (inside the subtree) fades while the whole thing rises a third. */
-    val sheetEnter: EnterTransition = fadeIn(fast()) + slideInVertically(normal()) { it / 3 }
+    /** Bottom sheets come up by themselves (DragSheet); leaving by the back button, they sink a third while fading. */
+    val sheetEnter: EnterTransition = fadeIn(fast())
     val sheetExit: ExitTransition = fadeOut(fast()) + slideOutVertically(fast()) { it / 3 }
 
     /** Full-screen overlays (Detail/Category/Settings/Login/Lyrics): fade + slight rise. */

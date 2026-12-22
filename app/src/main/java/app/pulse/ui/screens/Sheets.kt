@@ -21,10 +21,13 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -38,14 +41,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.pulse.core.StreamItem
+import app.pulse.core.songCount
+import app.pulse.playback.PlayerUi
 import app.pulse.ui.components.AnimSpecs
+import app.pulse.ui.components.DragSheet
 import app.pulse.ui.components.PlayingBars
+import app.pulse.ui.components.ReorderList
 import app.pulse.ui.components.ShimmerHost
 import app.pulse.ui.components.SkeletonLines
 import app.pulse.ui.components.Thumb
@@ -58,41 +66,39 @@ import app.pulse.ui.theme.Tx1
 import app.pulse.ui.theme.Tx2
 import app.pulse.ui.theme.Tx3
 
+/** The queue in the order it will play. Songs can be moved by their handle and taken out, all but the current one. */
 @Composable
-fun QueueSheet(items: List<StreamItem>, currentIndex: Int, isPlaying: Boolean, onDismiss: () -> Unit, onPlayIndex: (Int) -> Unit) {
-    // Keep the last non-empty queue so the rows stay drawn through the sheet's 150 ms exit after
-    // playback is cleared from the notification (items empties in the same snapshot write that
-    // starts the exit) — mirrors the MiniPlayer cache; dies with the overlay's composition.
-    var lastItems by remember { mutableStateOf(items) }
-    SideEffect { if (items.isNotEmpty()) lastItems = items }
-    val shown = if (items.isNotEmpty()) items else lastItems
-    Column(Modifier.fillMaxSize().background(Color(0xCC000000))) {
-        Box(Modifier.weight(1f).fillMaxWidth().clickable { onDismiss() })
-        // Panel-level tap consumer: taps on panel dead areas (header, padding) must neither reach
-        // the scrim's dismiss nor pass through the overlay; row clickables are children and win.
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)).background(Bg1).pointerInput(Unit) { detectTapGestures { } }.navigationBarsPadding()) {
-            Text("Up next", color = Tx0, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(16.dp))
-            // No animateItemPlacement here: keys are positional (url + i, urls can repeat) and the
-            // only queue mutation is append, so a placement move can never fire — the modifier
-            // would be pure per-row animation bookkeeping on J7-class devices.
-            LazyColumn(Modifier.heightIn(max = 440.dp), contentPadding = PaddingValues(bottom = 12.dp)) {
-                itemsIndexed(shown, key = { i, t -> t.url + i }) { i, t ->
-                    val current = i == currentIndex
-                    Row(
-                        Modifier.fillMaxWidth().height(60.dp).background(if (current) RedW06 else Color.Transparent).clickable { onPlayIndex(i) }.padding(horizontal = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
-                            Thumb(t.thumbnailUrl, Modifier.size(44.dp), 6.dp)
-                            if (current) Box(Modifier.size(44.dp).background(Color(0xB3000000), RoundedCornerShape(6.dp)), contentAlignment = Alignment.Center) { PlayingBars(playing = isPlaying) }
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(t.title, color = if (current) Red else Tx0, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(t.uploader, color = Tx2, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
+fun QueueSheet(ui: PlayerUi, onDismiss: () -> Unit, onJump: (Int) -> Unit, onMove: (Int, Int) -> Unit, onRemove: (Int) -> Unit) {
+    // Keep the last queue so the rows stay drawn while the sheet leaves after playback was cleared.
+    var last by remember { mutableStateOf(ui) }
+    SideEffect { if (ui.items.isNotEmpty()) last = ui }
+    val q = if (ui.items.isNotEmpty()) ui else last
+    val rows = remember(q.items, q.order) { q.order.mapNotNull(q.items::getOrNull) }
+    // Opens at the current song, with the one before it still visible.
+    val state = rememberLazyListState(initialFirstVisibleItemIndex = (q.orderPos - 1).coerceAtLeast(0))
+    DragSheet(onDismiss) {
+        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Queue", color = Tx0, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            val left = (rows.size - 1 - q.orderPos).coerceAtLeast(0)
+            Text(if (left == 0) "Last song" else "${songCount(left)} to go", color = Tx2, fontSize = 12.sp)
+        }
+        ReorderList(rows, { it.url }, onMove, Modifier.heightIn(max = 460.dp), state, PaddingValues(bottom = 12.dp)) { i, t, handle ->
+            val current = i == q.orderPos
+            Row(
+                Modifier.fillMaxWidth().height(60.dp).background(if (current) Color(0xFF1C0D0E) else Bg1).clickable { onJump(i) }.padding(start = 16.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(44.dp).graphicsLayer { alpha = if (i < q.orderPos) 0.45f else 1f }, contentAlignment = Alignment.Center) {
+                    Thumb(t.thumbnailUrl, Modifier.size(44.dp), 6.dp)
+                    if (current) Box(Modifier.size(44.dp).background(Color(0xB3000000), RoundedCornerShape(6.dp)), contentAlignment = Alignment.Center) { PlayingBars(playing = q.isPlaying) }
                 }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(t.title, color = if (current) Red else if (i < q.orderPos) Tx2 else Tx0, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(t.uploader, color = Tx2, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (!current) RowButton(Icons.Rounded.Close, "remove") { onRemove(i) }
+                Box(handle.size(44.dp), contentAlignment = Alignment.Center) { Icon(Icons.Rounded.DragHandle, "move", tint = Tx2, modifier = Modifier.size(22.dp)) }
             }
         }
     }

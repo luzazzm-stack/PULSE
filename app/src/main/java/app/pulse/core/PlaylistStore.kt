@@ -49,6 +49,21 @@ object PlaylistStore {
         persist()
     }
 
+    fun rename(playlistId: String, name: String) {
+        if (name.isNotBlank()) edit(playlistId) { it.copy(name = name.trim()) }
+    }
+
+    fun removeTrack(playlistId: String, url: String) = edit(playlistId) { p -> p.copy(tracks = p.tracks.filterNot { it.url == url }) }
+
+    fun moveTrack(playlistId: String, from: Int, to: Int) = edit(playlistId) { p ->
+        if (from in p.tracks.indices && to in p.tracks.indices) p.copy(tracks = p.tracks.moving(from, to)) else p
+    }
+
+    private fun edit(playlistId: String, change: (Playlist) -> Playlist) {
+        _playlists.update { list -> list.map { if (it.id == playlistId) change(it) else it } }
+        persist()
+    }
+
     fun delete(playlistId: String) {
         _playlists.update { list -> list.filterNot { it.id == playlistId } }
         persist()
@@ -59,12 +74,7 @@ object PlaylistStore {
         val arr = JSONArray()
         _playlists.value.forEach { p ->
             val tracks = JSONArray()
-            p.tracks.forEach { t ->
-                tracks.put(JSONObject().apply {
-                    put("url", t.url); put("title", t.title); put("uploader", t.uploader)
-                    put("dur", t.durationSec); put("thumb", t.thumbnailUrl ?: JSONObject.NULL)
-                })
-            }
+            p.tracks.forEach { tracks.put(it.toJson()) }
             arr.put(JSONObject().apply { put("id", p.id); put("name", p.name); put("tracks", tracks) })
         }
         runCatching { storeFile.writeTextAtomically(arr.toString()) }
@@ -76,13 +86,7 @@ object PlaylistStore {
         return (0 until arr.length()).map { i ->
             val p = arr.getJSONObject(i)
             val tArr = p.optJSONArray("tracks") ?: JSONArray()
-            val tracks = (0 until tArr.length()).map { j ->
-                val t = tArr.getJSONObject(j)
-                StreamItem(
-                    url = t.getString("url"), title = t.getString("title"), uploader = t.getString("uploader"),
-                    durationSec = t.optLong("dur", 0), thumbnailUrl = if (t.isNull("thumb")) null else t.optString("thumb"),
-                )
-            }
+            val tracks = (0 until tArr.length()).map { j -> streamItemOf(tArr.getJSONObject(j)) }
             Playlist(p.getString("id"), p.getString("name"), tracks)
         }
     }

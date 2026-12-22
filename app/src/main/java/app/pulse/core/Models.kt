@@ -19,10 +19,17 @@ data class StreamData(
     val durationMs: Long,
     val thumbnailUrl: String?,
     val audioUrl: String?,   // best progressive audio (for playback / M4A download)
-    val videoUrl: String?,   // best progressive muxed MP4 (for max-quality video download)
+    val videoUrl: String?,   // progressive muxed MP4, when it is as sharp as the separate picture
     val m4aUrl: String? = null,   // best AAC-in-MP4 audio (M4A download; audioUrl is often WebM/Opus)
     val videoOnlyUrl: String? = null,   // H.264 picture without sound, for when there is no muxed file: joined with the audio
+    val dlVideoUrl: String? = null,       // the same two for downloads, which have their own quality setting
+    val dlVideoOnlyUrl: String? = null,
 )
+
+private val ART_SIZE = Regex("=w\\d+-h\\d+")
+
+/** The same cover at [px] pixels, where its server cuts them to size (lists come with 120 px ones); else unchanged. */
+fun sharpCover(url: String?, px: Int = 720): String? = url?.replace(ART_SIZE, "=w$px-h$px")
 
 fun Long.secToClock(): String {
     if (this <= 0) return "0:00"

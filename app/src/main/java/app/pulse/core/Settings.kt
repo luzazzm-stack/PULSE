@@ -16,12 +16,18 @@ private val Context.settingsDataStore by preferencesDataStore("pulse_settings")
 // from ever asking.
 private val Context.localDataStore by preferencesDataStore("pulse_local")
 
+enum class LibrarySort(val label: String) { Recent("Recently added"), Title("Title"), Artist("Artist") }
+
 @Immutable
 data class AppSettings(
     val defaultVideo: Boolean = true,        // default download = MP4 video (else M4A)
     val wifiOnly: Boolean = false,           // off unless the user turns it on — downloads use any network by default
     val preferVideoStreaming: Boolean = false,
     val maxConcurrent: Int = 3,
+    val streamKbps: Int = Int.MAX_VALUE,     // highest sound bitrate when streaming; MAX_VALUE = the best there is
+    val streamHeight: Int = DEFAULT_HEIGHT,
+    val downloadHeight: Int = DEFAULT_HEIGHT,
+    val librarySort: LibrarySort = LibrarySort.Recent,
     val downloadRelPath: String? = null,     // preset folder in shared storage ("Download", "Music/Emma", …); null = Download/Emma
     val downloadTreeUri: String? = null,     // any other folder, picked with the system picker (a SAF tree uri); wins over the preset
     val downloadFolderLabel: String? = null, // that folder's readable name, for the Settings row
@@ -32,6 +38,10 @@ object SettingsStore {
     private val K_WIFI = booleanPreferencesKey("wifi_only")
     private val K_PREFER_VIDEO = booleanPreferencesKey("prefer_video")
     private val K_MAX = intPreferencesKey("max_concurrent")
+    private val K_STREAM_KBPS = intPreferencesKey("stream_kbps")
+    private val K_STREAM_HEIGHT = intPreferencesKey("stream_height")
+    private val K_DL_HEIGHT = intPreferencesKey("download_height")
+    private val K_LIB_SORT = stringPreferencesKey("library_sort")
     private val K_TREE = stringPreferencesKey("download_tree")
     private val K_TREE_LABEL = stringPreferencesKey("download_tree_label")
     private val K_REL = stringPreferencesKey("download_rel_path")
@@ -42,6 +52,10 @@ object SettingsStore {
             wifiOnly = p[K_WIFI] ?: false,
             preferVideoStreaming = p[K_PREFER_VIDEO] ?: false,
             maxConcurrent = p[K_MAX] ?: 3,
+            streamKbps = p[K_STREAM_KBPS] ?: Int.MAX_VALUE,
+            streamHeight = p[K_STREAM_HEIGHT] ?: DEFAULT_HEIGHT,
+            downloadHeight = p[K_DL_HEIGHT] ?: DEFAULT_HEIGHT,
+            librarySort = LibrarySort.entries.firstOrNull { it.name == p[K_LIB_SORT] } ?: LibrarySort.Recent,
             downloadRelPath = p[K_REL],
             downloadTreeUri = p[K_TREE],
             downloadFolderLabel = p[K_TREE_LABEL],
@@ -52,6 +66,10 @@ object SettingsStore {
     suspend fun setWifiOnly(context: Context, v: Boolean) = context.settingsDataStore.edit { it[K_WIFI] = v }
     suspend fun setPreferVideo(context: Context, v: Boolean) = context.settingsDataStore.edit { it[K_PREFER_VIDEO] = v }
     suspend fun setMaxConcurrent(context: Context, v: Int) = context.settingsDataStore.edit { it[K_MAX] = v }
+    suspend fun setStreamKbps(context: Context, v: Int) = context.settingsDataStore.edit { it[K_STREAM_KBPS] = v }
+    suspend fun setStreamHeight(context: Context, v: Int) = context.settingsDataStore.edit { it[K_STREAM_HEIGHT] = v }
+    suspend fun setDownloadHeight(context: Context, v: Int) = context.settingsDataStore.edit { it[K_DL_HEIGHT] = v }
+    suspend fun setLibrarySort(context: Context, v: LibrarySort) = context.settingsDataStore.edit { it[K_LIB_SORT] = v.name }
 
     /** Where finished downloads go: one of the preset shared-storage folders. Clears any picked folder. */
     suspend fun setDownloadPreset(context: Context, relPath: String) = context.settingsDataStore.edit {

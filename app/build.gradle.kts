@@ -19,8 +19,8 @@ android {
         applicationId = "app.pulse"
         minSdk = 21
         targetSdk = 33
-        versionCode = 46
-        versionName = "0.12.8"
+        versionCode = 47
+        versionName = "0.13.0"
         base.archivesName.set("Emma-v$versionName")
         vectorDrawables.useSupportLibrary = true
     }
@@ -35,8 +35,10 @@ android {
     }
 
     buildTypes {
+        // What goes on phones and GitHub: Android runs a debuggable build noticeably slower, animations most of all.
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("shared") ?: signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -62,6 +64,7 @@ android {
         jvmTarget = "17"
         freeCompilerArgs = freeCompilerArgs + listOf("-Xjvm-default=all")
     }
+    lint { checkReleaseBuilds = false }   // takes longer than the build itself
     buildFeatures {
         compose = true
     }

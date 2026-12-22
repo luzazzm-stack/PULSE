@@ -19,6 +19,10 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
     fun setWifiOnly(v: Boolean) = viewModelScope.launch { SettingsStore.setWifiOnly(getApplication(), v) }
     fun setPreferVideo(v: Boolean) = viewModelScope.launch { SettingsStore.setPreferVideo(getApplication(), v) }
     fun setMaxConcurrent(v: Int) = viewModelScope.launch { SettingsStore.setMaxConcurrent(getApplication(), v) }
+    fun setStreamKbps(v: Int) = viewModelScope.launch { SettingsStore.setStreamKbps(getApplication(), v) }
+    fun setStreamHeight(v: Int) = viewModelScope.launch { SettingsStore.setStreamHeight(getApplication(), v) }
+    fun setDownloadHeight(v: Int) = viewModelScope.launch { SettingsStore.setDownloadHeight(getApplication(), v) }
+    fun setLibrarySort(v: app.pulse.core.LibrarySort) = viewModelScope.launch { SettingsStore.setLibrarySort(getApplication(), v) }
     fun setDownloadFolder(treeUri: String?, label: String?) = viewModelScope.launch { SettingsStore.setDownloadFolder(getApplication(), treeUri, label) }
     fun setDownloadPreset(relPath: String) = viewModelScope.launch { SettingsStore.setDownloadPreset(getApplication(), relPath) }
 }

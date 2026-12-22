@@ -408,8 +408,8 @@ object DownloadManager {
         Log.i("PULSE/DL", "resolved ${start.id} in ${(System.nanoTime() - t0) / 1_000_000} ms")
         // One answer can lack a format that another has — only then pay for a second.
         val full by lazy { runCatching { Extractor.streamInfo(start.url) }.getOrNull() }
-        fun video(d: StreamData?): Streams? = d?.videoUrl?.let { Streams(it) }
-            ?: d?.videoOnlyUrl?.let { v -> d.m4aUrl?.let { Streams(v, it) } }
+        fun video(d: StreamData?): Streams? = d?.dlVideoUrl?.let { Streams(it) }
+            ?: d?.dlVideoOnlyUrl?.let { v -> d.m4aUrl?.let { Streams(v, it) } }
         fun choose(first: () -> StreamData?, second: () -> StreamData?): Streams? = when (start.format) {
             DlFormat.MP4 -> video(first()) ?: video(second()) ?: (first()?.m4aUrl ?: second()?.m4aUrl)?.let { Streams(it) }
             DlFormat.M4A -> (first()?.m4aUrl ?: second()?.m4aUrl)?.let { Streams(it) }

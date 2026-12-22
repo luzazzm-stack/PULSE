@@ -9,14 +9,15 @@ import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.widget.Toast
-import androidx.core.content.ContextCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
@@ -34,11 +35,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -46,24 +49,20 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import app.pulse.HomeViewModel
 import app.pulse.LocalMusicViewModel
 import app.pulse.SearchViewModel
@@ -71,17 +70,22 @@ import app.pulse.SettingsViewModel
 import app.pulse.core.AUDIO_PERMISSION
 import app.pulse.core.AuthStore
 import app.pulse.core.BrowseResult
-import app.pulse.core.HomeShelf
-import app.pulse.core.MoodCategory
-import app.pulse.core.hasAudioPermission
 import app.pulse.core.FavoritesStore
+import app.pulse.core.HistoryStore
+import app.pulse.core.HomeShelf
+import app.pulse.core.LibrarySort
+import app.pulse.core.MoodCategory
+import app.pulse.core.Playlist
 import app.pulse.core.PlaylistStore
+import app.pulse.core.SongGroup
 import app.pulse.core.StoragePromptStore
-import app.pulse.core.WebCleanupStore
-import app.pulse.core.clearWebSession
-import app.pulse.core.hasWebViewData
 import app.pulse.core.StreamItem
+import app.pulse.core.WebCleanupStore
 import app.pulse.core.YtMusic
+import app.pulse.core.clearWebSession
+import app.pulse.core.hasAudioPermission
+import app.pulse.core.hasWebViewData
+import app.pulse.core.songCount
 import app.pulse.download.DlFormat
 import app.pulse.download.DlStatus
 import app.pulse.download.DownloadItem
@@ -92,17 +96,26 @@ import app.pulse.playback.PlayerViewModel
 import app.pulse.ui.components.AnimSpecs
 import app.pulse.ui.components.AnimatedOverlay
 import app.pulse.ui.components.BottomBar
+import app.pulse.ui.components.CoverFlight
+import app.pulse.ui.components.CoverFlightLayer
+import app.pulse.ui.components.DragSheet
+import app.pulse.ui.components.LocalCoverFlight
 import app.pulse.ui.components.MiniPlayer
+import app.pulse.ui.components.PlayerSheetState
 import app.pulse.ui.components.PulseTab
+import app.pulse.ui.screens.AddToPlaylistSheet
+import app.pulse.ui.screens.CategoryScreen
+import app.pulse.ui.screens.ChoiceSheet
+import app.pulse.ui.screens.CollectionEdit
+import app.pulse.ui.screens.CollectionScreen
+import app.pulse.ui.screens.ConfirmDialog
 import app.pulse.ui.screens.DetailScreen
 import app.pulse.ui.screens.DownloadsScreen
 import app.pulse.ui.screens.HomeScreen
 import app.pulse.ui.screens.LibraryScreen
 import app.pulse.ui.screens.LoginScreen
-import app.pulse.ui.screens.AddToPlaylistSheet
-import app.pulse.ui.screens.CategoryScreen
 import app.pulse.ui.screens.LyricsScreen
-import app.pulse.ui.screens.NewPlaylistDialog
+import app.pulse.ui.screens.NameDialog
 import app.pulse.ui.screens.NowPlayingScreen
 import app.pulse.ui.screens.OverflowSheet
 import app.pulse.ui.screens.QueueSheet
@@ -113,10 +126,25 @@ import app.pulse.ui.theme.Bg2
 import app.pulse.ui.theme.Red
 import app.pulse.ui.theme.Tx0
 import app.pulse.ui.theme.Tx2
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 // AnimatedContent keys for the main content layer (tabs use the PulseTab value itself).
 private const val DETAIL_LAYER = "detail"
 private const val CATEGORY_LAYER = "category"
+private const val PAGE_LAYER = "page"
+
+/** Which [CollectionScreen] is open. A playlist by id, so the page follows its edits. */
+private sealed interface SongPage {
+    data class OfPlaylist(val id: String) : SongPage
+    data class OfGroup(val group: SongGroup) : SongPage
+    data object History : SongPage
+}
+
+private class Confirm(val title: String, val text: String, val action: String, val run: () -> Unit)
 
 /** MediaStore row id of a content:// uri (the same id in the Downloads and Audio views), or null for anything else. */
 private fun mediaRowId(s: String): Long? {
@@ -257,7 +285,21 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
     }
 
     var tab by remember { mutableStateOf(PulseTab.Home) }
-    var nowPlaying by remember { mutableStateOf(false) }
+    val sheet = remember { PlayerSheetState(scope) }
+    val flight = remember { CoverFlight(scope) }
+    // A page of songs that live in the app (a playlist, an artist or album of the library, the history).
+    var page by remember { mutableStateOf<SongPage?>(null) }
+    var lastPage by remember { mutableStateOf<SongPage?>(null) }   // still drawn while it leaves
+    if (page != null && page != lastPage) lastPage = page
+    val history by HistoryStore.played.collectAsStateWithLifecycle()
+    var showSort by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf<Playlist?>(null) }
+    var showRename by remember { mutableStateOf(false) }
+    var confirm by remember { mutableStateOf<Confirm?>(null) }
+    var showConfirm by remember { mutableStateOf(false) }
+    // The song a new playlist starts with; null when it was made from the Library's own button.
+    var newPlaylistTrack by remember { mutableStateOf<StreamItem?>(null) }
+    val version = remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "" }
     var showPicker by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showLogin by remember { mutableStateOf(false) }
@@ -335,12 +377,18 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
 
     val startConnect: () -> Unit = { showLogin = true }
 
+    val closeDetail: () -> Unit = { detailBrowseId = null; flight.goBack() }
+    LaunchedEffect(Unit) { searchVm.loadCategories() }   // Home's mood chips
+
     // Back navigation — exactly one is enabled at a time. The when-cascade mirrors z-order top-down,
     // and its conditions MUST stay consistent with the enabled-expression: categoryTarget sits BELOW
     // detail (a category card can open DetailScreen on top) and ABOVE the plain tab.
-    BackHandler(enabled = showLogin || showNewPlaylist || showAddPlaylist || showOverflow || showPicker || showLyrics || showQueue || showSettings || nowPlaying || detailBrowseId != null || categoryTarget != null || tab != PulseTab.Home) {
+    BackHandler(enabled = showLogin || showConfirm || showRename || showSort || showNewPlaylist || showAddPlaylist || showOverflow || showPicker || showLyrics || showQueue || showSettings || sheet.open || detailBrowseId != null || categoryTarget != null || page != null || tab != PulseTab.Home) {
         when {
             showLogin -> showLogin = false
+            showConfirm -> showConfirm = false
+            showRename -> showRename = false
+            showSort -> showSort = false
             showNewPlaylist -> showNewPlaylist = false
             showAddPlaylist -> showAddPlaylist = false
             showOverflow -> showOverflow = false
@@ -348,9 +396,10 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
             showLyrics -> showLyrics = false
             showQueue -> showQueue = false
             showSettings -> showSettings = false
-            nowPlaying -> nowPlaying = false
-            detailBrowseId != null -> detailBrowseId = null
+            sheet.open -> sheet.collapse()
+            detailBrowseId != null -> closeDetail()
             categoryTarget != null -> categoryTarget = null
+            page != null -> page = null
             else -> tab = PulseTab.Home
         }
     }
@@ -366,7 +415,7 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
     // When playback is fully cleared (notification Close), close any open player overlay so it doesn't
     // auto-reopen the next time a track starts.
     LaunchedEffect(playerUi.hasCurrent) {
-        if (!playerUi.hasCurrent) { nowPlaying = false; showQueue = false; showLyrics = false }
+        if (!playerUi.hasCurrent) { sheet.collapse(); showQueue = false; showLyrics = false }
     }
     val curUrl = playerUi.current?.url
 
@@ -410,6 +459,7 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
         }
     }
 
+    CompositionLocalProvider(LocalCoverFlight provides flight) {
     Box(Modifier.fillMaxSize().background(Bg0)) {
         Box(Modifier.fillMaxSize()) {
             // Layer key: detail wins over category wins over the plain tab — same precedence the
@@ -419,15 +469,18 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
             val contentLayer: Any = when {
                 detailBrowseId != null -> DETAIL_LAYER
                 categoryTarget != null -> CATEGORY_LAYER
+                page != null -> PAGE_LAYER
                 else -> tab
             }
             AnimatedContent(
                 targetState = contentLayer,
                 modifier = Modifier.fillMaxSize(),
                 transitionSpec = {
-                    val enteringOverlay = targetState == DETAIL_LAYER || targetState == CATEGORY_LAYER
-                    val leavingOverlay = initialState == DETAIL_LAYER || initialState == CATEGORY_LAYER
+                    val enteringOverlay = targetState == DETAIL_LAYER || targetState == CATEGORY_LAYER || targetState == PAGE_LAYER
+                    val leavingOverlay = initialState == DETAIL_LAYER || initialState == CATEGORY_LAYER || initialState == PAGE_LAYER
                     val transform = when {
+                        // A cover is flying between the two pages: they only fade, so it has still ground to land on.
+                        flight.flying -> fadeIn(AnimSpecs.normal()) togetherWith fadeOut(AnimSpecs.normal())
                         // Detail closing back to the Category beneath it: play the CLOSE motion —
                         // the revealed category simply fades in while the exiting detail (kept on
                         // top via its entry zIndex) fades + sinks. Must precede enteringOverlay,
@@ -438,14 +491,19 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
                         enteringOverlay -> (fadeIn(AnimSpecs.normal()) + slideInVertically(AnimSpecs.normal()) { it / 20 }) togetherWith fadeOut(AnimSpecs.fast())
                         // Overlay closes: it fades + sinks (kept on top via its entry zIndex).
                         leavingOverlay -> fadeIn(AnimSpecs.normal()) togetherWith (fadeOut(AnimSpecs.fast()) + slideOutVertically(AnimSpecs.fast()) { it / 20 })
-                        // Tab <-> tab: plain 150 ms crossfade.
-                        else -> fadeIn(AnimSpecs.fast()) togetherWith fadeOut(AnimSpecs.fast())
+                        // Tab <-> tab: a short step in the direction of the tapped tab.
+                        else -> {
+                            val dir = if ((targetState as? PulseTab)?.ordinal ?: 0 > ((initialState as? PulseTab)?.ordinal ?: 0)) 1 else -1
+                            (fadeIn(AnimSpecs.normal()) + slideInHorizontally(AnimSpecs.normal()) { dir * it / 12 }) togetherWith
+                                (fadeOut(AnimSpecs.fast()) + slideOutHorizontally(AnimSpecs.normal()) { -dir * it / 12 })
+                        }
                     }
                     // Detail above category above tabs — an exiting layer keeps the zIndex it
                     // entered with, so a closing Detail slides out OVER what it reveals.
                     transform.targetContentZIndex = when (targetState) {
                         DETAIL_LAYER -> 2f
                         CATEGORY_LAYER -> 1f
+                        PAGE_LAYER -> 0.5f
                         else -> 0f
                     }
                     transform
@@ -455,7 +513,7 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
                 if (layer == DETAIL_LAYER) {
                     DetailScreen(
                         result = detailResult, loading = detailLoading, error = detailError, currentUrl = curUrl, isPlaying = playerUi.isPlaying,
-                        onBack = { detailBrowseId = null },
+                        onBack = closeDetail,
                         onRetry = { detailAttempt++ },
                         onPlay = { list, i -> playerVm.playList(list, i, detailResult?.title ?: "Emma") },
                         onShuffle = { playerVm.playList(it.shuffled(), 0, detailResult?.title ?: "Emma") },
@@ -475,6 +533,38 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
                         onOpenDetail = { detailBrowseId = it },
                         onBrowse = { q -> categoryTarget = null; searchVm.searchFor(q); tab = PulseTab.Search },
                     )
+                } else if (layer == PAGE_LAYER) {
+                    val p = page ?: lastPage
+                    val playlist = (p as? SongPage.OfPlaylist)?.let { o -> playlists.firstOrNull { it.id == o.id } }
+                    val group = (p as? SongPage.OfGroup)?.group
+                    val tracks = playlist?.tracks ?: group?.tracks ?: if (p == SongPage.History) remember(history) { history.map { it.track } } else emptyList()
+                    val title = playlist?.name ?: group?.name ?: if (p == SongPage.History) "Recently played" else ""
+                    CollectionScreen(
+                        title = title,
+                        subtitle = group?.subtitle ?: songCount(tracks.size),
+                        tracks = tracks,
+                        emptyText = if (p == SongPage.History) "Songs you play show up here." else "No songs yet. Tap ⋮ next to a song, then Add to playlist.",
+                        currentUrl = curUrl, isPlaying = playerUi.isPlaying,
+                        onBack = { page = null },
+                        onPlay = { i -> playerVm.playList(tracks, i, title) },
+                        onShuffle = { playerVm.shuffleAll(tracks, title) },
+                        onMore = { t -> overflowTrack = t; showOverflow = true },
+                        edit = playlist?.let { pl ->
+                            CollectionEdit(
+                                onRename = { renaming = pl; showRename = true },
+                                onDelete = {
+                                    confirm = Confirm("Delete ${pl.name}?", "The playlist goes away. Its songs stay wherever they are.", "Delete") { PlaylistStore.delete(pl.id); page = null }
+                                    showConfirm = true
+                                },
+                                onRemove = { i -> pl.tracks.getOrNull(i)?.let { PlaylistStore.removeTrack(pl.id, it.url) } },
+                                onMove = { a, b -> PlaylistStore.moveTrack(pl.id, a, b) },
+                            )
+                        },
+                        extra = if (p == SongPage.History) Icons.Rounded.DeleteOutline to {
+                            confirm = Confirm("Clear history?", "The list of played songs is emptied. Songs, playlists and likes stay.", "Clear") { HistoryStore.clear() }
+                            showConfirm = true
+                        } else null,
+                    )
                 } else when (layer as PulseTab) {
                 PulseTab.Home -> HomeScreen(
                     homeState, curUrl, play,
@@ -483,6 +573,9 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
                     onRetry = { homeVm.load() },
                     onSettings = { showSettings = true },
                     onOpenDownloads = { tab = PulseTab.Downloads },
+                    onHistory = { page = SongPage.History },
+                    moods = remember(searchState.categories) { searchState.categories.filter { it.browseId != null }.take(12) },
+                    onOpenMood = { categoryTarget = it },
                     sessionExpired = sessionExpired,
                     onReconnect = startConnect,
                 )
@@ -500,13 +593,17 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
                     onOpenPage = { detailBrowseId = it },
                 )
                 PulseTab.Library -> LibraryScreen(
-                    downloads, playlists,
+                    downloads, deviceTracks, playlists,
+                    sort = settings.librarySort,
+                    onSort = { showSort = true },
                     // Library lists the completed downloads too: same one-library queue as the Downloads tab.
-                    onPlay = { dl ->
-                        val queue = downloads.filter { it.status == DlStatus.Completed }.mapNotNull { it.toPlayable() } + deviceTracks
+                    onPlay = { shown, dl ->
+                        val queue = shown.mapNotNull { it.toPlayable() } + deviceTracks
                         playYourMusic(queue, queue.indexOfFirst { it.url == dl.filePath }.coerceAtLeast(0))
                     },
-                    onPlayPlaylist = { list -> play(list, 0) },
+                    onOpenPlaylist = { page = SongPage.OfPlaylist(it.id) },
+                    onOpenGroup = { page = SongPage.OfGroup(it) },
+                    onNewPlaylist = { newPlaylistTrack = null; showNewPlaylist = true },
                     onOpenDownloads = { tab = PulseTab.Downloads },
                     connected = connected,
                     onOpenLiked = { if (connected) detailBrowseId = YtMusic.LIKED_BROWSE_ID else startConnect() },
@@ -548,27 +645,26 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
             }
         }
 
+        CoverFlightLayer(flight)
+
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
             // MiniPlayer pops in (expand + fade, slight spring overshoot) when a track first
             // exists and shrinks away when playback is cleared. MiniPlayer itself remembers the
-            // last track so it stays drawn during the exit animation — but the dying bar is still
-            // hit-testable, so onTap re-checks hasCurrent: an unguarded tap would arm nowPlaying
-            // AFTER the hasCurrent cleanup effect already ran (its Boolean key won't rerun),
-            // leaving a stale flag that eats back presses and pops NowPlaying open on the next play.
+            // last track so it stays drawn during the exit animation.
             AnimatedOverlay(visible = playerUi.hasCurrent, enter = AnimSpecs.miniPlayerEnter, exit = AnimSpecs.miniPlayerExit) {
-                MiniPlayer(playerUi, onTap = { if (playerUi.hasCurrent) nowPlaying = true }, onPlayPause = { playerVm.togglePlay() }, onNext = { playerVm.next() })
+                MiniPlayer(playerUi, sheet, onPlayPause = { playerVm.togglePlay() }, onNext = { playerVm.next() })
             }
             // Tapping a bottom tab must also dismiss any open album/playlist/detail/category overlay —
             // otherwise those (which win the branches above the `when (tab)`) keep painting over the tab.
-            BottomBar(tab) { selected -> detailBrowseId = null; categoryTarget = null; tab = selected }
+            BottomBar(tab) { selected -> detailBrowseId = null; categoryTarget = null; page = null; tab = selected }
         }
 
-        // NowPlaying: slide up / slide down. The screen stays composed through the exit slide and
-        // reads playerUi, which stays valid (it draws a plain black box if current is null).
-        AnimatedOverlay(visible = nowPlaying && playerUi.hasCurrent, enter = AnimSpecs.nowPlayingEnter, exit = AnimSpecs.nowPlayingExit) {
+        // The mini player grown to full screen: drawn whenever it is not all the way down.
+        if (sheet.shown) {
             NowPlayingScreen(
+                sheet = sheet,
                 ui = playerUi,
-                onClose = { nowPlaying = false },
+                onPrevTrack = { playerVm.prevTrack() },
                 onPlayPause = { playerVm.togglePlay() },
                 onNext = { playerVm.next() },
                 onPrev = { playerVm.prev() },
@@ -615,9 +711,8 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
         // whole thing slides up a third — no edits needed inside the Sheet scaffolds.
         AnimatedOverlay(visible = showQueue && playerUi.hasCurrent, enter = AnimSpecs.sheetEnter, exit = AnimSpecs.sheetExit) {
             QueueSheet(
-                items = playerUi.items, currentIndex = playerUi.index, isPlaying = playerUi.isPlaying,
-                onDismiss = { showQueue = false },
-                onPlayIndex = { playerVm.playList(playerUi.items, it) },
+                playerUi, onDismiss = { showQueue = false },
+                onJump = { playerVm.jumpTo(it) }, onMove = { a, b -> playerVm.moveInQueue(a, b) }, onRemove = { playerVm.removeFromQueue(it) },
             )
         }
 
@@ -643,6 +738,10 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
                     onSetWifi = { settingsVm.setWifiOnly(it) },
                     onSetPreferVideo = { settingsVm.setPreferVideo(it) },
                     onSetMax = { settingsVm.setMaxConcurrent(it) },
+                    onSetStreamKbps = { settingsVm.setStreamKbps(it) },
+                    onSetStreamHeight = { settingsVm.setStreamHeight(it) },
+                    onSetDownloadHeight = { settingsVm.setDownloadHeight(it) },
+                    version = version,
                     downloadLocation = customFolderLabel ?: presetFolder,
                     locationPresets = PublicStore.PRESETS,
                     selectedPreset = if (customFolderLabel == null) presetFolder else null,
@@ -723,7 +822,7 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
             AddToPlaylistSheet(
                 playlists = playlists,
                 onDismiss = { showAddPlaylist = false },
-                onNew = { showNewPlaylist = true },
+                onNew = { newPlaylistTrack = overflowTrack; showNewPlaylist = true },
                 onAdd = { pid -> overflowTrack?.let { PlaylistStore.addTrack(pid, it) }; showAddPlaylist = false; Toast.makeText(context, "Added to playlist", Toast.LENGTH_SHORT).show() },
             )
         }
@@ -731,29 +830,40 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
         // Centered dialog, not sheet-like: fade + subtle scale. Its text-field state still resets
         // per open because AnimatedVisibility disposes content once fully hidden (same as before).
         AnimatedOverlay(visible = showNewPlaylist, enter = AnimSpecs.dialogEnter, exit = AnimSpecs.dialogExit) {
-            NewPlaylistDialog(
+            NameDialog(
+                "New playlist", "Create", "",
                 onDismiss = { showNewPlaylist = false },
-                onCreate = { name ->
-                    val id = PlaylistStore.create(name)
-                    overflowTrack?.let { PlaylistStore.addTrack(id, it) }
+                onDone = { name ->
+                    val id = PlaylistStore.create(name.trim())
+                    val first = newPlaylistTrack
+                    if (first != null) PlaylistStore.addTrack(id, first) else { detailBrowseId = null; categoryTarget = null; page = SongPage.OfPlaylist(id) }
                     showNewPlaylist = false; showAddPlaylist = false
-                    Toast.makeText(context, "Playlist created", Toast.LENGTH_SHORT).show()
+                    if (first != null) Toast.makeText(context, "Playlist created", Toast.LENGTH_SHORT).show()
                 },
             )
         }
+
+        AnimatedOverlay(visible = showRename, enter = AnimSpecs.dialogEnter, exit = AnimSpecs.dialogExit) {
+            renaming?.let { pl ->
+                NameDialog("Rename playlist", "Save", pl.name, onDismiss = { showRename = false }, onDone = { PlaylistStore.rename(pl.id, it); showRename = false })
+            }
+        }
+
+        AnimatedOverlay(visible = showConfirm, enter = AnimSpecs.dialogEnter, exit = AnimSpecs.dialogExit) {
+            confirm?.let { ask -> ConfirmDialog(ask.title, ask.text, ask.action, onDismiss = { showConfirm = false }, onConfirm = { showConfirm = false; ask.run() }) }
+        }
+
+        AnimatedOverlay(visible = showSort, enter = AnimSpecs.sheetEnter, exit = AnimSpecs.sheetExit) {
+            ChoiceSheet("Sort library by", LibrarySort.entries.map { it to it.label }, settings.librarySort, onDismiss = { showSort = false }) { settingsVm.setLibrarySort(it); showSort = false }
+        }
+    }
     }
 }
 
 @Composable
 private fun DownloadPicker(onDismiss: () -> Unit, onPick: (DlFormat) -> Unit) {
-    Column(Modifier.fillMaxSize().background(Color(0xCC000000))) {
-        Box(Modifier.weight(1f).fillMaxWidth().clickable { onDismiss() })
-        // Panel-level tap consumer (this picker re-implements the scrim/panel markup rather than
-        // going through OverflowSheets' Sheet scaffold): taps on the panel's title/padding must
-        // neither reach the scrim's dismiss nor pass through; the PickerRows are children and win.
-        Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)).background(Bg2).pointerInput(Unit) { detectTapGestures { } }.navigationBarsPadding().padding(20.dp),
-        ) {
+    DragSheet(onDismiss) {
+        Column(Modifier.padding(20.dp)) {
             Text("Download", color = Tx0, fontSize = 16.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.size(10.dp))
             PickerRow(DlFormat.MP4, "Best quality video, larger file", recommended = true, onPick)

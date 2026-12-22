@@ -18,6 +18,8 @@ import androidx.media3.session.SessionResult
 import androidx.media3.session.SessionToken
 import app.pulse.core.SettingsStore
 import app.pulse.core.StreamData
+import app.pulse.core.HistoryStore
+import app.pulse.core.QueueState
 import app.pulse.core.StreamItem
 import app.pulse.core.StreamResolver
 import app.pulse.download.DownloadManager
@@ -54,8 +56,15 @@ data class PlayerUi(
     val source: String = "Emma",
     val shuffle: Boolean = false,
     val repeat: Int = 0,   // 0 = off, 1 = repeat all, 2 = repeat one
+    val order: List<Int> = emptyList(),   // play order over items
+    val orderPos: Int = 0,
+    val turn: Int = 0,     // goes up each time another track becomes current
+    val step: Int = 0,     // how it got there: 1 = forward, -1 = back, 0 = picked from somewhere else
 ) {
     val current: StreamItem? get() = items.getOrNull(index)
+    val before: StreamItem? get() = order.getOrNull(orderPos - 1)?.let(items::getOrNull)
+    val after: StreamItem? get() = order.getOrNull(orderPos + 1)?.let(items::getOrNull)
+        ?: if (repeat == 1 && !shuffle && items.size > 1) items.first() else null
 }
 
 /**
@@ -135,6 +144,7 @@ class PlayQueue private constructor(private val app: Application) {
                     failures.onReady()
                     prefetchNext()
                     queueNext()
+                    items.getOrNull(index)?.let(HistoryStore::record)
                 }
                 Player.STATE_ENDED -> {
                     if (resolving) return
@@ -171,7 +181,8 @@ class PlayQueue private constructor(private val app: Application) {
             Log.i("PULSE", "gapless -> orderPos=$orderPos/${order.lastIndex}")
             // Drop the finished track so the player holds just [current] again, ready for the next queueNext().
             controller?.let { c -> if (c.currentMediaItemIndex > 0) c.removeMediaItems(0, c.currentMediaItemIndex) }
-            _ui.update { it.copy(index = index, loading = false, error = null) }
+            _ui.update { it.copy(index = index, order = order, orderPos = orderPos, turn = it.turn + 1, step = 1, loading = false, error = null) }
+            items.getOrNull(index)?.let(HistoryStore::record)
             // A gapless move never passes through STATE_READY again, so line up the following track here.
             prefetchNext()
             queueNext()
@@ -312,7 +323,7 @@ class PlayQueue private constructor(private val app: Application) {
         index = startIndex.coerceIn(0, list.lastIndex)
         startCycle()
         _ui.update { it.copy(source = source) }
-        switchTo(userPlay = true)
+        switchTo(userPlay = true, step = 0)
     }
 
     /** "Shuffle all": play [list] in shuffle mode, starting from a random track. */
@@ -342,18 +353,40 @@ class PlayQueue private constructor(private val app: Application) {
         dropQueued()
         prefetchNext()
         queueNext()
-        _ui.update { it.copy(items = items) }
+        _ui.update { it.copy(items = items, order = order, orderPos = orderPos) }
     }
 
+    /** Move the queue entry at play position [from] to [to]. */
+    fun move(from: Int, to: Int) = edit(QueueState(items, order, orderPos).moved(from, to, shuffle))
+
+    /** Take the entry at play position [at] out of the queue; the current track stays. */
+    fun removeAt(at: Int) = edit(QueueState(items, order, orderPos).removed(at))
+
+    private fun edit(q: QueueState<StreamItem>) {
+        if (q == QueueState(items, order, orderPos)) return
+        items = q.items; order = q.order; orderPos = q.pos; index = order[orderPos]
+        invalidatePrefetch()
+        dropQueued()
+        prefetchNext()
+        queueNext()
+        _ui.update { it.copy(items = items, index = index, order = order, orderPos = orderPos) }
+    }
+
+    /** Play the entry at play position [pos] of the queue as it is. */
+    fun jumpTo(pos: Int) { if (pos in order.indices) playAt(pos, userPlay = true, step = 0) }
+
     fun next() = advance(auto = false)
+
+    /** The track before this one, however far this one has played (the cover was swiped, not the button pressed). */
+    fun prevTrack() { if (orderPos > 0) playAt(orderPos - 1, userPlay = true, step = -1) }
 
     fun prev() {
         if (items.isEmpty()) return
         // Media convention: more than 3s into the track, "previous" restarts the current track instead of skipping.
         if (position() > 3000L) { controller?.seekTo(0); return }
         when {
-            orderPos > 0 -> playAt(orderPos - 1, userPlay = true)   // the order prefix IS the played history, so shuffle-prev retraces actual plays
-            repeat == 1 -> playAt(order.lastIndex, userPlay = true)
+            orderPos > 0 -> playAt(orderPos - 1, userPlay = true, step = -1)   // the order prefix IS the played history, so shuffle-prev retraces actual plays
+            repeat == 1 -> playAt(order.lastIndex, userPlay = true, step = -1)
             else -> controller?.seekTo(0)          // at the first track: restart it rather than a dead no-op
         }
     }
@@ -375,7 +408,7 @@ class PlayQueue private constructor(private val app: Application) {
         dropQueued()
         prefetchNext()
         queueNext()
-        _ui.update { it.copy(shuffle = shuffle) }
+        _ui.update { it.copy(shuffle = shuffle, order = order, orderPos = orderPos) }
     }
 
     fun cycleRepeat() {
@@ -420,7 +453,7 @@ class PlayQueue private constructor(private val app: Application) {
         // Emptied BEFORE the player is: nothing the clearing emits can find a track to advance to.
         items = emptyList(); index = 0; order = emptyList(); orderPos = 0; videoChoice = null; shuffle = false; repeat = 0
         controller?.let { it.repeatMode = Player.REPEAT_MODE_OFF; it.stop(); it.clearMediaItems(); it.volume = 1f }   // stops playback + removes the media notification
-        _ui.value = PlayerUi(videoMode = videoNow())
+        _ui.update { PlayerUi(videoMode = videoNow(), turn = it.turn) }
         scope.launch(Dispatchers.Main) { releaseIfIdle() }   // posted: we may be inside a controller callback
     }
 
@@ -454,11 +487,11 @@ class PlayQueue private constructor(private val app: Application) {
         }
     }
 
-    private fun playAt(pos: Int, userPlay: Boolean) {
+    private fun playAt(pos: Int, userPlay: Boolean, step: Int) {
         if (order.isEmpty()) return
         orderPos = pos.coerceIn(0, order.lastIndex)
         index = order[orderPos]
-        switchTo(userPlay)
+        switchTo(userPlay, step)
     }
 
     /** Step forward through the play order, honoring shuffle + repeat. auto=true means nobody pressed Next. */
@@ -474,7 +507,7 @@ class PlayQueue private constructor(private val app: Application) {
             return
         }
         when {
-            orderPos < order.lastIndex -> playAt(orderPos + 1, userPlay = !auto)
+            orderPos < order.lastIndex -> playAt(orderPos + 1, userPlay = !auto, step = 1)
             repeat == 1 -> {
                 // Repeat-all wrap-around starts a FRESH cycle: under shuffle that's a full reshuffle
                 // (this is the one moment re-shuffling is correct); sequential just starts over on top.
@@ -483,7 +516,7 @@ class PlayQueue private constructor(private val app: Application) {
                         if (first() == index) add(removeAt(0))   // don't open the new cycle with the track that just closed the old one
                     }
                 } else items.indices.toList()
-                playAt(0, userPlay = !auto)
+                playAt(0, userPlay = !auto, step = 1)
             }
             // End of order, no repeat: stop (manual next is a no-op, not a restart). When the queue ran out on
             // its own, pause so PlaybackService's foreground hold lets go; togglePlay's ENDED branch still restarts.
@@ -496,7 +529,7 @@ class PlayQueue private constructor(private val app: Application) {
      * [userPlay] = the user asked for this track, so it should start; an automatic move keeps whatever the user
      * last chose.
      */
-    private fun switchTo(userPlay: Boolean) {
+    private fun switchTo(userPlay: Boolean, step: Int) {
         val item = items.getOrNull(index) ?: return
         resolveJob?.cancel()
         dropQueued()
@@ -506,6 +539,7 @@ class PlayQueue private constructor(private val app: Application) {
             it.copy(
                 items = items, index = index, hasCurrent = true, videoMode = videoNow(),
                 positionMs = 0L, durationMs = item.durationSec * 1000,
+                order = order, orderPos = orderPos, turn = it.turn + 1, step = step,
             )
         }
         val c = controller
@@ -513,7 +547,7 @@ class PlayQueue private constructor(private val app: Application) {
             // Controller still connecting (cold start): park the whole request — the old silent `return`
             // here was why the first tap after launch sometimes never started anything.
             _ui.update { it.copy(loading = true, error = null) }
-            pendingOnConnect = { switchTo(userPlay) }
+            pendingOnConnect = { switchTo(userPlay, step) }
             connect()
             return
         }

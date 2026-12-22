@@ -20,14 +20,15 @@ private val AudioOption.decodable: Boolean
 /**
  * The stream to play or download: one the phone can decode, then the video's own language (else the default
  * one — never an automatic dub just because its bitrate is a shade higher), then not volume-levelled, and only
- * then bitrate. Preferences rather than filters, so there is always an answer when there is any stream.
+ * then bitrate: the highest up to [maxKbps], else the lowest above it. Preferences rather than filters, so there
+ * is always an answer when there is any stream.
  */
-fun bestAudio(options: List<AudioOption>): AudioOption? = options.maxWithOrNull(
+fun bestAudio(options: List<AudioOption>, maxKbps: Int = Int.MAX_VALUE): AudioOption? = options.maxWithOrNull(
     compareBy<AudioOption> { it.decodable }
         .thenBy { it.original }
         .thenBy { it.defaultTrack }
         .thenBy { !it.drc }
-        .thenBy { it.bitrate },
+        .thenBy { if (it.bitrate <= maxKbps) it.bitrate else -it.bitrate },
 )
 
 /** Stream URLs carry the track's tags, e.g. xtags=acont%3Doriginal%3Adrc%3D1%3Alang%3Den-US. */

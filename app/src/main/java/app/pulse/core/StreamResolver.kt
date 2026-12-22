@@ -53,6 +53,8 @@ object StreamResolver {
         http.newCall(Request.Builder().url(streamUrl).header("Range", "bytes=0-1").build()).execute().use { it.isSuccessful }
     }.getOrDefault(true)   // network hiccup: don't churn the resolver, let the player's own retry handle it
 
+    fun clear() = synchronized(cache) { cache.clear() }
+
     /** Drop a cached entry — used after a player error, when the cached URL is exactly what died. */
     fun evict(url: String) {
         synchronized(cache) { cache.remove(url) }

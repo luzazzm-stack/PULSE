@@ -59,6 +59,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -73,10 +75,12 @@ import app.pulse.core.HomeCard
 import app.pulse.core.MoodCategory
 import app.pulse.core.StreamItem
 import app.pulse.ui.components.AnimSpecs
+import app.pulse.ui.components.LocalCoverFlight
 import app.pulse.ui.components.PlayingBars
 import app.pulse.ui.components.ShimmerHost
 import app.pulse.ui.components.SkeletonRow
 import app.pulse.ui.components.Thumb
+import app.pulse.ui.components.rectInRoot
 import app.pulse.ui.theme.Bg1
 import app.pulse.ui.theme.Bg2
 import app.pulse.ui.theme.Line08
@@ -307,11 +311,13 @@ private fun SearchRow(item: StreamItem, isCurrent: Boolean, isPlaying: Boolean, 
 /** An album or artist result: tapping it opens its page. */
 @Composable
 private fun PageRow(page: HomeCard, round: Boolean, onClick: () -> Unit) {
+    val flight = LocalCoverFlight.current
+    var cover by remember { mutableStateOf<LayoutCoordinates?>(null) }
     Row(
-        Modifier.fillMaxWidth().height(60.dp).clickable { onClick() }.padding(horizontal = 16.dp),
+        Modifier.fillMaxWidth().height(60.dp).clickable { flight?.launch(page.thumbnailUrl, cover?.takeIf { it.isAttached }?.rectInRoot()); onClick() }.padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Thumb(page.thumbnailUrl, Modifier.size(48.dp), if (round) 24.dp else 8.dp)
+        Thumb(page.thumbnailUrl, Modifier.size(48.dp).onGloballyPositioned { cover = it }, if (round) 24.dp else 8.dp)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(page.title, color = Tx0, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)

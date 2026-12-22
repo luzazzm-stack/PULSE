@@ -12,5 +12,12 @@ class VideoPickTest {
 
     @Test fun `normal frame rate before 60`() = assertEquals(v(720).url, bestVideoOnly(listOf(v(720, fps = 60), v(720)))?.url)
 
-    @Test fun `nothing usable`() = assertNull(bestVideoOnly(listOf(v(1080), v(720, "av01.0.08M.08"), v(720).copy(url = ""))))
+    @Test fun `the chosen quality is the ceiling, or the nearest above it`() {
+        val all = listOf(v(360), v(720), v(1080))
+        assertEquals(v(1080).url, bestVideoOnly(all, 1080)?.url)
+        assertEquals(v(360).url, bestVideoOnly(all, 480)?.url)
+        assertEquals(v(720).url, bestVideoOnly(listOf(v(720), v(1080)), 480)?.url)
+    }
+
+    @Test fun `nothing usable`() = assertNull(bestVideoOnly(listOf(v(720, "av01.0.08M.08"), v(720).copy(url = ""))))
 }
