@@ -1,6 +1,5 @@
 package app.pulse.ui.screens
 
-import android.view.LayoutInflater
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -40,6 +39,7 @@ import androidx.compose.material.icons.rounded.Article
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.MusicNote
@@ -65,8 +65,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
@@ -90,10 +90,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.util.lerp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.Player
-import androidx.media3.ui.PlayerView
-import app.pulse.R
 import app.pulse.core.StreamItem
 import app.pulse.core.msToClock
 import app.pulse.core.sharpCover
@@ -102,9 +99,9 @@ import app.pulse.ui.components.AnimSpecs
 import app.pulse.ui.components.CoverBackdrop
 import app.pulse.ui.components.PlayPauseIcon
 import app.pulse.ui.components.PlayerSheetState
-import app.pulse.ui.components.slide
 import app.pulse.ui.components.WaveSeekBar
 import app.pulse.ui.components.bouncyClick
+import app.pulse.ui.components.slide
 import app.pulse.ui.theme.Bg3
 import app.pulse.ui.theme.OnRed
 import app.pulse.ui.theme.Red
@@ -114,9 +111,9 @@ import app.pulse.ui.theme.Tx2
 import app.pulse.ui.theme.Tx4
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlin.math.abs
 
 /** Slight-overshoot pop shared by the like heart and toggle icons. */
 private val PopSpring: SpringSpec<Float> = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium)
@@ -144,6 +141,9 @@ fun NowPlayingScreen(
     onToggleLike: () -> Unit,
     onShuffle: () -> Unit,
     onRepeat: () -> Unit,
+    /** The video is shown full screen or floating: the player can only draw in one place. */
+    videoElsewhere: Boolean,
+    onFullScreen: () -> Unit,
 ) {
     // Keep the last track so the screen stays drawn while it slides away after playback was cleared.
     var lastItem by remember { mutableStateOf(ui.current) }
@@ -189,7 +189,7 @@ fun NowPlayingScreen(
             }
 
             Spacer(Modifier.weight(1f))
-            CoverStrip(sheet, ui, item, player, { inner }, onNext, onPrevTrack)
+            CoverStrip(sheet, ui, item, player, { inner }, onNext, onPrevTrack, videoElsewhere, onFullScreen)
             Spacer(Modifier.height(18.dp))
             ModeSwitch(ui.videoMode, rest, onToggleVideo)
             Spacer(Modifier.weight(1f))
@@ -214,10 +214,12 @@ fun NowPlayingScreen(
                 Spacer(Modifier.height(8.dp))
                 WaveSeekBar(
                     ui.positionMs, ui.durationMs, playing = ui.isPlaying && !ui.loading, live = sheet.settled,
-                    onScrub = { scrubTo = it }, onSeek = onSeek,
+                    onScrub = { scrubTo = it }, onSeek = onSeek, speed = ui.speed,
                 )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text((scrubTo ?: ui.positionMs).msToClock(), color = if (scrubTo != null) Tx0 else Tx1, fontSize = 11.sp)
+                    val extras = listOfNotNull(sleepText(ui), if (ui.speed != 1f) "${speedText(ui.speed)} speed" else null)
+                    if (extras.isNotEmpty()) Text(extras.joinToString(" · "), color = Tx1, fontSize = 11.sp)
                     Text(ui.durationMs.msToClock(), color = Tx1, fontSize = 11.sp)
                 }
 
@@ -250,6 +252,15 @@ fun NowPlayingScreen(
     }
 }
 
+fun speedText(v: Float): String = v.toString().removeSuffix(".0") + "x"
+
+/** "Sleeps in 12 min"; recomposed along with the position, so it counts down by itself. */
+private fun sleepText(ui: PlayerUi): String? = when {
+    ui.sleepAtEnd -> "Sleeps after this song"
+    ui.sleepAt > 0 -> ((ui.sleepAt - android.os.SystemClock.elapsedRealtime()) / 60_000L).let { if (it < 1) "Sleeps in under a minute" else "Sleeps in $it min" }
+    else -> null
+}
+
 /**
  * The cover (or the video) with the neighbours waiting off screen on either side. A swipe carries it over to the next
  * track; a track that changes by itself or by a button slides the same way.
@@ -257,7 +268,7 @@ fun NowPlayingScreen(
 @Composable
 private fun CoverStrip(
     sheet: PlayerSheetState, ui: PlayerUi, item: StreamItem, player: Player?, inner: () -> LayoutCoordinates?,
-    onNext: () -> Unit, onPrevTrack: () -> Unit,
+    onNext: () -> Unit, onPrevTrack: () -> Unit, videoElsewhere: Boolean, onFullScreen: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
@@ -339,15 +350,11 @@ private fun CoverStrip(
             },
         ) {
             Cover(item.thumbnailUrl, Modifier.matchParentSize())
-            if (ui.videoMode && player != null) {
-                AndroidView(
-                    // Drawn as part of the screen (a TextureView), so it can move, scale and round its corners.
-                    factory = { ctx -> (LayoutInflater.from(ctx).inflate(R.layout.video_view, null) as PlayerView).apply { setPlayer(player) } },
-                    update = { it.player = player },
-                    // The controller outlives this screen: don't let it keep a listener on a dead view.
-                    onRelease = { it.player = null },
-                    modifier = Modifier.matchParentSize(),
-                )
+            if (ui.videoMode && player != null && !videoElsewhere) {
+                VideoSurface(player, Modifier.matchParentSize())
+                Box(Modifier.align(Alignment.BottomEnd).padding(6.dp).size(40.dp).graphicsLayer { alpha = ((sheet.progress.value - 0.7f) / 0.3f).coerceIn(0f, 1f) }.bouncyClick(CircleShape) { onFullScreen() }.background(Color(0x73000000)), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.Fullscreen, "full screen", tint = Tx0, modifier = Modifier.size(24.dp))
+                }
             }
         }
         // Keep the strip's own height even while both neighbours are absent.

@@ -4,7 +4,7 @@ package app.pulse.core
 data class SongGroup(val name: String, val subtitle: String, val tracks: List<StreamItem>)
 
 private val CLOCK = Regex("""\d+(:\d{2})+""")
-private val COUNT = Regex(""".*\b(views|plays)$""", RegexOption.IGNORE_CASE)
+private val COUNT = Regex(""".*\b(views|plays|likes|subscribers)$""", RegexOption.IGNORE_CASE)
 private val KINDS = setOf("song", "video", "single", "ep")
 
 /** YouTube's line under a title: "Song • Artist • Album • 3:49", with any part missing. Only the names are kept. */

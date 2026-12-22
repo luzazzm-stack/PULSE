@@ -76,6 +76,12 @@ fun SettingsScreen(
     onSetStreamKbps: (Int) -> Unit,
     onSetStreamHeight: (Int) -> Unit,
     onSetDownloadHeight: (Int) -> Unit,
+    onSetSimilar: (Boolean) -> Unit,
+    onSetFade: (Int) -> Unit,
+    onSetCache: (Int) -> Unit,
+    onEqualizer: () -> Unit,
+    savedMb: Int?,
+    onClearSaved: () -> Unit,
     version: String,
     downloadLocation: String,
     locationPresets: List<String>,
@@ -170,6 +176,12 @@ fun SettingsScreen(
                 Divider()
                 ToggleRow("Prefer video when streaming", s.preferVideoStreaming) { onSetPreferVideo(it) }
                 Divider()
+                ToggleRow("Keep playing similar songs", s.similarSongs) { onSetSimilar(it) }
+                Divider()
+                PickRow("Fade between songs", FADES, s.fadeSec, onSetFade)
+                Divider()
+                ValueRow("Equalizer", "") { onEqualizer() }
+                Divider()
                 Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(Bg3), contentAlignment = Alignment.Center) {
                         Icon(Icons.Rounded.Check, null, tint = Tx1, modifier = Modifier.size(18.dp))
@@ -187,6 +199,19 @@ fun SettingsScreen(
                 Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("Downloaded tracks", color = Tx0, fontSize = 15.sp)
                     Text("$completedDownloads", color = Tx0, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Divider()
+                PickRow("Keep played songs", CACHES, s.cacheMb, onSetCache)
+                Text(
+                    "Songs you stream stay on the phone, so playing them again uses less data. The oldest go first.",
+                    color = Tx3, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                )
+                if (savedMb != null && savedMb > 0) {
+                    Divider()
+                    Row(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("$savedMb MB kept", color = Tx1, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                        Text("Clear", color = Red, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.clickable { onClearSaved() }.padding(8.dp))
+                    }
                 }
             }
 
@@ -233,6 +258,8 @@ fun SettingsScreen(
 }
 
 private val HEIGHTS = listOf(1080 to "1080p", 720 to "720p", 480 to "480p", 360 to "360p")
+private val FADES = listOf(0 to "Off", 2 to "2 seconds", 4 to "4 seconds", 8 to "8 seconds")
+private val CACHES = listOf(0 to "Off", 250 to "250 MB", 500 to "500 MB", 1000 to "1 GB", 3000 to "3 GB")
 private val SOUND = listOf(Int.MAX_VALUE to "High (best there is)", 130 to "Normal (up to 130 kbps)", 70 to "Data saver (up to 70 kbps)")
 
 /** A ValueRow that unfolds its choices. */
@@ -260,7 +287,7 @@ private val SOUND = listOf(Int.MAX_VALUE to "High (best there is)", 130 to "Norm
     }
 }
 
-@Composable private fun ToggleRow(title: String, on: Boolean, onToggle: (Boolean) -> Unit) {
+@Composable internal fun ToggleRow(title: String, on: Boolean, onToggle: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(title, color = Tx0, fontSize = 15.sp, modifier = Modifier.weight(1f))
         val t by animateFloatAsState(if (on) 1f else 0f, spring(0.65f, 500f), label = "toggle")

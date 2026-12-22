@@ -30,11 +30,14 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -77,8 +80,11 @@ import app.pulse.ui.theme.Tx1
 import app.pulse.ui.theme.Tx2
 import app.pulse.ui.theme.Tx3
 
+/** What the menu of the playing song offers on top. */
+class PlayerActions(val sleep: () -> Unit, val speed: () -> Unit, val equalizer: () -> Unit)
+
 @Composable
-fun OverflowSheet(item: StreamItem, onDismiss: () -> Unit, onAddToPlaylist: () -> Unit, onAddToQueue: () -> Unit, onDownload: () -> Unit, onShare: () -> Unit) {
+fun OverflowSheet(item: StreamItem, player: PlayerActions?, onDismiss: () -> Unit, onAddToPlaylist: () -> Unit, onAddToQueue: () -> Unit, onDownload: () -> Unit, onShare: () -> Unit) {
     DragSheet(onDismiss) {
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Thumb(item.thumbnailUrl, Modifier.size(44.dp), 6.dp)
@@ -89,8 +95,13 @@ fun OverflowSheet(item: StreamItem, onDismiss: () -> Unit, onAddToPlaylist: () -
             }
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(Line08))
+        if (player != null) {
+            ActionRow(Icons.Rounded.Bedtime, "Sleep timer", player.sleep)
+            ActionRow(Icons.Rounded.Speed, "Playback speed", player.speed)
+            ActionRow(Icons.Rounded.Equalizer, "Equalizer", player.equalizer)
+        }
         ActionRow(Icons.Rounded.PlaylistAdd, "Add to playlist", onAddToPlaylist)
-        ActionRow(Icons.Rounded.QueueMusic, "Add to queue", onAddToQueue)
+        if (player == null) ActionRow(Icons.Rounded.QueueMusic, "Add to queue", onAddToQueue)
         ActionRow(Icons.Rounded.Download, "Download", onDownload)
         ActionRow(Icons.Rounded.Share, "Share", onShare)
     }

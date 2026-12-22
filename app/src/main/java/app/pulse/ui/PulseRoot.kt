@@ -1,6 +1,7 @@
 package app.pulse.ui
 
 import android.Manifest
+import android.app.Activity
 import android.content.ContentUris
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -63,6 +64,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.pulse.Floating
 import app.pulse.HomeViewModel
 import app.pulse.LocalMusicViewModel
 import app.pulse.SearchViewModel
@@ -74,6 +76,8 @@ import app.pulse.core.FavoritesStore
 import app.pulse.core.HistoryStore
 import app.pulse.core.HomeShelf
 import app.pulse.core.LibrarySort
+import app.pulse.core.Lyrics
+import app.pulse.core.LyricsFinder
 import app.pulse.core.MoodCategory
 import app.pulse.core.Playlist
 import app.pulse.core.PlaylistStore
@@ -85,6 +89,7 @@ import app.pulse.core.YtMusic
 import app.pulse.core.clearWebSession
 import app.pulse.core.hasAudioPermission
 import app.pulse.core.hasWebViewData
+import app.pulse.core.mostPlayed
 import app.pulse.core.songCount
 import app.pulse.download.DlFormat
 import app.pulse.download.DlStatus
@@ -93,6 +98,7 @@ import app.pulse.download.DownloadManager
 import app.pulse.download.PublicStore
 import app.pulse.download.toPlayable
 import app.pulse.playback.PlayerViewModel
+import app.pulse.playback.SongCache
 import app.pulse.ui.components.AnimSpecs
 import app.pulse.ui.components.AnimatedOverlay
 import app.pulse.ui.components.BottomBar
@@ -111,6 +117,7 @@ import app.pulse.ui.screens.CollectionScreen
 import app.pulse.ui.screens.ConfirmDialog
 import app.pulse.ui.screens.DetailScreen
 import app.pulse.ui.screens.DownloadsScreen
+import app.pulse.ui.screens.EqualizerScreen
 import app.pulse.ui.screens.HomeScreen
 import app.pulse.ui.screens.LibraryScreen
 import app.pulse.ui.screens.LoginScreen
@@ -118,15 +125,19 @@ import app.pulse.ui.screens.LyricsScreen
 import app.pulse.ui.screens.NameDialog
 import app.pulse.ui.screens.NowPlayingScreen
 import app.pulse.ui.screens.OverflowSheet
+import app.pulse.ui.screens.PlayerActions
 import app.pulse.ui.screens.QueueSheet
 import app.pulse.ui.screens.SearchScreen
 import app.pulse.ui.screens.SettingsScreen
+import app.pulse.ui.screens.VideoScreen
+import app.pulse.ui.screens.speedText
 import app.pulse.ui.theme.Bg0
 import app.pulse.ui.theme.Bg2
 import app.pulse.ui.theme.Red
 import app.pulse.ui.theme.Tx0
 import app.pulse.ui.theme.Tx2
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -305,7 +316,17 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
     var showLogin by remember { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
     var showLyrics by remember { mutableStateOf(false) }
-    var lyricsText by remember { mutableStateOf<String?>(null) }
+    var lyrics by remember { mutableStateOf<Lyrics?>(null) }
+    var showSleep by remember { mutableStateOf(false) }
+    var showSpeed by remember { mutableStateOf(false) }
+    var showEqualizer by remember { mutableStateOf(false) }
+    var fullScreen by remember { mutableStateOf(false) }
+    val floating by Floating.active.collectAsStateWithLifecycle()
+    val activity = context as? Activity
+    // The menu was opened from the player: it then has the player's own rows too.
+    var overflowOfPlayer by remember { mutableStateOf(false) }
+    var historyTab by remember { mutableStateOf(0) }
+    var savedMb by remember { mutableStateOf<Int?>(null) }
     var lyricsLoading by remember { mutableStateOf(false) }
     var showOverflow by remember { mutableStateOf(false) }
     var showAddPlaylist by remember { mutableStateOf(false) }
@@ -383,8 +404,12 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
     // Back navigation — exactly one is enabled at a time. The when-cascade mirrors z-order top-down,
     // and its conditions MUST stay consistent with the enabled-expression: categoryTarget sits BELOW
     // detail (a category card can open DetailScreen on top) and ABOVE the plain tab.
-    BackHandler(enabled = showLogin || showConfirm || showRename || showSort || showNewPlaylist || showAddPlaylist || showOverflow || showPicker || showLyrics || showQueue || showSettings || sheet.open || detailBrowseId != null || categoryTarget != null || page != null || tab != PulseTab.Home) {
+    BackHandler(enabled = fullScreen || showSleep || showSpeed || showEqualizer || showLogin || showConfirm || showRename || showSort || showNewPlaylist || showAddPlaylist || showOverflow || showPicker || showLyrics || showQueue || showSettings || sheet.open || detailBrowseId != null || categoryTarget != null || page != null || tab != PulseTab.Home) {
         when {
+            fullScreen -> fullScreen = false
+            showSleep -> showSleep = false
+            showSpeed -> showSpeed = false
+            showEqualizer -> showEqualizer = false
             showLogin -> showLogin = false
             showConfirm -> showConfirm = false
             showRename -> showRename = false
@@ -415,7 +440,7 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
     // When playback is fully cleared (notification Close), close any open player overlay so it doesn't
     // auto-reopen the next time a track starts.
     LaunchedEffect(playerUi.hasCurrent) {
-        if (!playerUi.hasCurrent) { sheet.collapse(); showQueue = false; showLyrics = false }
+        if (!playerUi.hasCurrent) { sheet.collapse(); showQueue = false; showLyrics = false; showSleep = false; showSpeed = false }
     }
     val curUrl = playerUi.current?.url
 
@@ -444,20 +469,27 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
         }
     }
 
-    LaunchedEffect(showLyrics, curUrl) {
-        // Cleared before anything else: downloaded and on-device tracks have no video id to fetch for, and a
-        // fetch cancelled by a track change never gets to clear its own spinner.
-        lyricsText = null
+    // The song's length decides which timing fits, so wait until it is known.
+    val lyricsLength = if (playerUi.loading) 0L else playerUi.durationMs / 1000
+    LaunchedEffect(showLyrics, curUrl, lyricsLength > 0) {
+        // Cleared before anything else: a search cancelled by a track change never gets to clear its own spinner.
+        lyrics = null
         lyricsLoading = false
-        if (showLyrics && curUrl != null) {
-            val vid = android.net.Uri.parse(curUrl).getQueryParameter("v")
-            if (vid != null) {
-                lyricsLoading = true
-                lyricsText = withContext(Dispatchers.IO) { runCatching { YtMusic.lyrics(vid) }.getOrNull() }
-                lyricsLoading = false
-            }
+        val song = playerUi.current
+        if (showLyrics && song != null) {
+            lyricsLoading = true
+            if (lyricsLength == 0L) delay(4000)   // no length after all: go without
+            val vid = runCatching { Uri.parse(song.url).getQueryParameter("v") }.getOrNull()
+            lyrics = withContext(Dispatchers.IO) { runCatching { LyricsFinder.find(song, lyricsLength, vid) }.getOrNull() }
+            lyricsLoading = false
         }
     }
+    LaunchedEffect(showSettings, settings.cacheMb) { if (showSettings) savedMb = withContext(Dispatchers.IO) { SongCache.usedMb(context) } }
+
+    val videoShown = playerUi.videoMode && playerUi.hasCurrent && (sheet.settled || fullScreen)
+    LaunchedEffect(playerUi.videoMode, playerUi.hasCurrent) { if (!playerUi.videoMode || !playerUi.hasCurrent) fullScreen = false }
+    LaunchedEffect(videoShown, playerUi.isPlaying) { activity?.let { Floating.want(it, videoShown && playerUi.isPlaying) } }
+    val nowAt: () -> Long = { playerVm.exoPlayer()?.takeIf { it.mediaItemCount > 0 }?.currentPosition ?: playerUi.positionMs }
 
     CompositionLocalProvider(LocalCoverFlight provides flight) {
     Box(Modifier.fillMaxSize().background(Bg0)) {
@@ -519,7 +551,7 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
                         onShuffle = { playerVm.playList(it.shuffled(), 0, detailResult?.title ?: "Emma") },
                         onDownloadAll = { list, audio -> DownloadManager.enqueueAll(context, list, if (audio) DlFormat.M4A else DlFormat.MP4) },
                         onDownloadTrack = { t, audio -> DownloadManager.enqueue(context, t.url, t.title, t.uploader, t.thumbnailUrl, if (audio) DlFormat.M4A else DlFormat.MP4); Toast.makeText(context, "Download started", Toast.LENGTH_SHORT).show() },
-                        onMore = { detailResult?.tracks?.firstOrNull()?.let { overflowTrack = it; showOverflow = true } },
+                        onMore = { detailResult?.tracks?.firstOrNull()?.let { overflowTrack = it; overflowOfPlayer = false; showOverflow = true } },
                         audioByDefault = !settings.defaultVideo,
                     )
                 } else if (layer == CATEGORY_LAYER) {
@@ -537,18 +569,18 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
                     val p = page ?: lastPage
                     val playlist = (p as? SongPage.OfPlaylist)?.let { o -> playlists.firstOrNull { it.id == o.id } }
                     val group = (p as? SongPage.OfGroup)?.group
-                    val tracks = playlist?.tracks ?: group?.tracks ?: if (p == SongPage.History) remember(history) { history.map { it.track } } else emptyList()
-                    val title = playlist?.name ?: group?.name ?: if (p == SongPage.History) "Recently played" else ""
+                    val tracks = playlist?.tracks ?: group?.tracks ?: if (p == SongPage.History) remember(history, historyTab) { (if (historyTab == 1) history.mostPlayed() else history).map { it.track } } else emptyList()
+                    val title = playlist?.name ?: group?.name ?: if (p == SongPage.History) (if (historyTab == 1) "Most played" else "Recently played") else ""
                     CollectionScreen(
                         title = title,
                         subtitle = group?.subtitle ?: songCount(tracks.size),
                         tracks = tracks,
-                        emptyText = if (p == SongPage.History) "Songs you play show up here." else "No songs yet. Tap ⋮ next to a song, then Add to playlist.",
+                        emptyText = if (p == SongPage.History) (if (historyTab == 1) "Songs you play more than once show up here." else "Songs you play show up here.") else "No songs yet. Tap ⋮ next to a song, then Add to playlist.",
                         currentUrl = curUrl, isPlaying = playerUi.isPlaying,
                         onBack = { page = null },
                         onPlay = { i -> playerVm.playList(tracks, i, title) },
                         onShuffle = { playerVm.shuffleAll(tracks, title) },
-                        onMore = { t -> overflowTrack = t; showOverflow = true },
+                        onMore = { t -> overflowTrack = t; overflowOfPlayer = false; showOverflow = true },
                         edit = playlist?.let { pl ->
                             CollectionEdit(
                                 onRename = { renaming = pl; showRename = true },
@@ -560,6 +592,7 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
                                 onMove = { a, b -> PlaylistStore.moveTrack(pl.id, a, b) },
                             )
                         },
+                        tabs = if (p == SongPage.History) listOf("Recent", "Most played") else emptyList(), tab = historyTab, onTab = { historyTab = it },
                         extra = if (p == SongPage.History) Icons.Rounded.DeleteOutline to {
                             confirm = Confirm("Clear history?", "The list of played songs is emptied. Songs, playlists and likes stay.", "Clear") { HistoryStore.clear() }
                             showConfirm = true
@@ -589,7 +622,7 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
                     onRequestArt = searchVm::requestCategoryArt,
                     onOpenCategory = { categoryTarget = it },
                     onDownload = { t -> DownloadManager.enqueue(context, t.url, t.title, t.uploader, t.thumbnailUrl, if (settings.defaultVideo) DlFormat.MP4 else DlFormat.M4A); Toast.makeText(context, "Download started", Toast.LENGTH_SHORT).show() },
-                    onMore = { t -> overflowTrack = t; showOverflow = true },
+                    onMore = { t -> overflowTrack = t; overflowOfPlayer = false; showOverflow = true },
                     onOpenPage = { detailBrowseId = it },
                 )
                 PulseTab.Library -> LibraryScreen(
@@ -676,7 +709,7 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
                 onDownload = { playerUi.current?.let { pickerTarget = it; showPicker = true } },
                 onLyrics = { if (playerUi.hasCurrent) showLyrics = true },
                 onQueue = { if (playerUi.hasCurrent) showQueue = true },
-                onMore = { playerUi.current?.let { overflowTrack = it; showOverflow = true } },
+                onMore = { playerUi.current?.let { overflowTrack = it; overflowOfPlayer = true; showOverflow = true } },
                 player = playerVm.exoPlayer(),
                 onToggleVideo = { playerVm.toggleVideoMode() },
                 source = playerUi.source,
@@ -704,6 +737,8 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
                 },
                 onShuffle = { playerVm.toggleShuffle() },
                 onRepeat = { playerVm.cycleRepeat() },
+                videoElsewhere = fullScreen || floating,
+                onFullScreen = { fullScreen = true },
             )
         }
 
@@ -719,8 +754,8 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
         AnimatedOverlay(visible = showLyrics && playerUi.hasCurrent) {
             val cur = playerUi.current
             LyricsScreen(
-                title = cur?.title ?: "", artist = cur?.uploader ?: "",
-                lyrics = lyricsText, loading = lyricsLoading, onClose = { showLyrics = false },
+                title = cur?.title ?: "", coverUrl = cur?.thumbnailUrl, lyrics = lyrics, loading = lyricsLoading, playing = playerUi.isPlaying,
+                position = nowAt, onSeek = { playerVm.seekTo(it) }, onClose = { showLyrics = false },
             )
         }
 
@@ -741,6 +776,12 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
                     onSetStreamKbps = { settingsVm.setStreamKbps(it) },
                     onSetStreamHeight = { settingsVm.setStreamHeight(it) },
                     onSetDownloadHeight = { settingsVm.setDownloadHeight(it) },
+                    onSetSimilar = { settingsVm.setSimilarSongs(it) },
+                    onSetFade = { settingsVm.setFadeSec(it) },
+                    onSetCache = { settingsVm.setCacheMb(it) },
+                    onEqualizer = { showEqualizer = true },
+                    savedMb = savedMb,
+                    onClearSaved = { scope.launch { savedMb = withContext(Dispatchers.IO) { SongCache.clear(context); SongCache.usedMb(context) } } },
                     version = version,
                     downloadLocation = customFolderLabel ?: presetFolder,
                     locationPresets = PublicStore.PRESETS,
@@ -782,6 +823,11 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
             overflowTrack?.let { t ->
                 OverflowSheet(
                     item = t,
+                    player = if (overflowOfPlayer) PlayerActions(
+                        sleep = { showOverflow = false; showSleep = true },
+                        speed = { showOverflow = false; showSpeed = true },
+                        equalizer = { showOverflow = false; showEqualizer = true },
+                    ) else null,
                     onDismiss = { showOverflow = false },
                     onAddToPlaylist = { showOverflow = false; showAddPlaylist = true },
                     onAddToQueue = { playerVm.addToQueue(t); showOverflow = false; Toast.makeText(context, "Added to queue", Toast.LENGTH_SHORT).show() },
@@ -853,8 +899,31 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
             confirm?.let { ask -> ConfirmDialog(ask.title, ask.text, ask.action, onDismiss = { showConfirm = false }, onConfirm = { showConfirm = false; ask.run() }) }
         }
 
+        AnimatedOverlay(visible = showSleep, enter = AnimSpecs.sheetEnter, exit = AnimSpecs.sheetExit) {
+            val running = playerUi.sleepAt > 0
+            val options = (if (running || playerUi.sleepAtEnd) listOf(0 to "Turn off") else emptyList()) + listOf(5, 10, 15, 30, 45, 60).map { it to "$it minutes" } + (-1 to "When this song ends")
+            ChoiceSheet("Stop playing in", options, if (playerUi.sleepAtEnd) -1 else -2, onDismiss = { showSleep = false }) { playerVm.setSleep(it); showSleep = false }
+        }
+
+        AnimatedOverlay(visible = showSpeed, enter = AnimSpecs.sheetEnter, exit = AnimSpecs.sheetExit) {
+            ChoiceSheet("Playback speed", listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).map { it to if (it == 1f) "Normal" else speedText(it) }, playerUi.speed, onDismiss = { showSpeed = false }) { playerVm.setSpeed(it); showSpeed = false }
+        }
+
+        AnimatedOverlay(visible = showEqualizer) { EqualizerScreen(onBack = { showEqualizer = false }) }
+
         AnimatedOverlay(visible = showSort, enter = AnimSpecs.sheetEnter, exit = AnimSpecs.sheetExit) {
             ChoiceSheet("Sort library by", LibrarySort.entries.map { it to it.label }, settings.librarySort, onDismiss = { showSort = false }) { settingsVm.setLibrarySort(it); showSort = false }
+        }
+
+        // Above everything: the video on the whole screen, or alone in the small window over other apps.
+        val exo = playerVm.exoPlayer()
+        if ((fullScreen || (floating && playerUi.videoMode)) && exo != null && playerUi.hasCurrent) {
+            VideoScreen(
+                playerUi, exo, floating, nowAt,
+                onExit = { fullScreen = false },
+                onFloat = activity?.takeIf { Floating.possible(it) }?.let { a -> { Floating.start(a) } },
+                onPlayPause = { playerVm.togglePlay() }, onNext = { playerVm.next() }, onPrev = { playerVm.prev() }, onSeek = { playerVm.seekTo(it) },
+            )
         }
     }
     }

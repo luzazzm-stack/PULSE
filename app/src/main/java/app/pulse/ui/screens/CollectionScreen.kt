@@ -71,6 +71,8 @@ fun CollectionScreen(
     edit: CollectionEdit? = null,
     /** An extra action at the top right, e.g. clearing the history. */
     extra: Pair<ImageVector, () -> Unit>? = null,
+    /** Different views of the page, e.g. recent and most played. */
+    tabs: List<String> = emptyList(), tab: Int = 0, onTab: (Int) -> Unit = {},
 ) {
     val tint = Color(rememberCoverColors(tracks.firstOrNull()?.thumbnailUrl)[0])
     Box(Modifier.fillMaxSize().background(Bg0).pointerInput(Unit) { detectTapGestures { } }) {
@@ -95,6 +97,14 @@ fun CollectionScreen(
                             Box(Modifier.size(56.dp).bouncyClick(CircleShape, haptic = true) { onPlay(0) }.background(Red), contentAlignment = Alignment.Center) {
                                 Icon(Icons.Rounded.PlayArrow, "play", tint = OnRed, modifier = Modifier.size(28.dp))
                             }
+                        }
+                    }
+                    if (tabs.isNotEmpty()) Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        tabs.forEachIndexed { i, label ->
+                            Text(
+                                label, color = if (i == tab) Color.Black else Tx0, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.height(32.dp).bouncyClick(RoundedCornerShape(99.dp)) { onTab(i) }.background(if (i == tab) Color.White else Bg3).padding(horizontal = 14.dp, vertical = 6.dp),
+                            )
                         }
                     }
                     if (tracks.isEmpty()) Text(emptyText, color = Tx3, fontSize = 13.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(32.dp))

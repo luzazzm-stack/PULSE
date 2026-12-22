@@ -23,6 +23,9 @@ fun List<Played>.withPlay(track: StreamItem, now: Long, limit: Int): List<Played
     return (listOf(Played(track, now, (before?.count ?: 0) + 1)) + filterNot { it.track.url == track.url }).take(limit)
 }
 
+/** Songs played at least twice, the most played first. */
+fun List<Played>.mostPlayed(): List<Played> = filter { it.count > 1 }.sortedWith(compareByDescending<Played> { it.count }.thenByDescending { it.at })
+
 /** What was played, newest first, in filesDir/history.json. */
 object HistoryStore {
     private const val LIMIT = 300

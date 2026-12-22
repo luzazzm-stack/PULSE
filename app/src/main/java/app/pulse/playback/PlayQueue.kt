@@ -20,6 +20,9 @@ import app.pulse.core.SettingsStore
 import app.pulse.core.StreamData
 import app.pulse.core.HistoryStore
 import app.pulse.core.QueueState
+import app.pulse.core.QueueStore
+import app.pulse.core.SavedQueue
+import app.pulse.core.YtMusic
 import app.pulse.core.StreamItem
 import app.pulse.core.StreamResolver
 import app.pulse.download.DownloadManager
@@ -32,6 +35,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -60,6 +64,9 @@ data class PlayerUi(
     val orderPos: Int = 0,
     val turn: Int = 0,     // goes up each time another track becomes current
     val step: Int = 0,     // how it got there: 1 = forward, -1 = back, 0 = picked from somewhere else
+    val speed: Float = 1f,
+    val sleepAt: Long = 0L,          // SystemClock.elapsedRealtime() at which playback stops; 0 = no timer
+    val sleepAtEnd: Boolean = false, // stops when this song ends
 ) {
     val current: StreamItem? get() = items.getOrNull(index)
     val before: StreamItem? get() = order.getOrNull(orderPos - 1)?.let(items::getOrNull)
@@ -83,6 +90,7 @@ class PlayQueue private constructor(private val app: Application) {
 
     companion object {
         @Volatile private var instance: PlayQueue? = null
+        private const val SLEEP_FADE_MS = 8000L
         fun get(app: Application): PlayQueue =
             instance ?: synchronized(this) { instance ?: PlayQueue(app).also { instance = it } }
     }
@@ -130,6 +138,17 @@ class PlayQueue private constructor(private val app: Application) {
     private var queueJob: Job? = null
     private var queueSeq = 0
 
+    private val store = QueueStore(app)
+    private val restored: Job
+    private var playOnceLoaded = false
+    private var resumeAt = 0L        // where to start the current track while it isn't in the player yet
+    private var similarSongs = true
+    private var similarJob: Job? = null
+    private var similarFor: String? = null   // the last song similar ones were asked for: once each
+    private var sleepJob: Job? = null
+    private var sleepAtEnd = false
+    private var speed = 1f
+
     private val _ui = MutableStateFlow(PlayerUi())
     val ui = _ui.asStateFlow()
 
@@ -145,10 +164,17 @@ class PlayQueue private constructor(private val app: Application) {
                     prefetchNext()
                     queueNext()
                     items.getOrNull(index)?.let(HistoryStore::record)
+                    extendQueue()
                 }
                 Player.STATE_ENDED -> {
                     if (resolving) return
                     failures.onTrackFinished()
+                    if (sleepAtEnd) {
+                        setSleep(0)
+                        controller?.pause()     // first, so the next track is only made ready
+                        advance(auto = true)
+                        return
+                    }
                     // repeat-one: loop the already-buffered track (seek), never re-fetch over the network.
                     // If the URL expired mid-loop the seek errors out and onPlayerError re-resolves it fresh.
                     if (repeat == 2) controller?.let { it.seekTo(0); wantPlay(it) } else advance(auto = true)
@@ -157,6 +183,7 @@ class PlayQueue private constructor(private val app: Application) {
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (!playWhenReady) savePlace()
             // Play pressed outside the app (notification, headset) while the current track isn't ready to play.
             if (!playWhenReady || ownPlay || reason != Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) return
             val c = controller ?: return
@@ -186,6 +213,7 @@ class PlayQueue private constructor(private val app: Application) {
             // A gapless move never passes through STATE_READY again, so line up the following track here.
             prefetchNext()
             queueNext()
+            extendQueue()
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -245,8 +273,58 @@ class PlayQueue private constructor(private val app: Application) {
                 preferVideo = prefer
                 videoChoice = null   // the switch the user just flipped beats an older pill tap
                 _ui.update { it.copy(videoMode = videoNow()) }
-                if (item != null && was != videoFor(item)) load(position())
+                if (item != null && was != videoFor(item) && (isCurrentLoaded() || resolving)) load(position())
             }
+        }
+        scope.launch { SettingsStore.flow(app).map { it.similarSongs }.distinctUntilChanged().collect { similarSongs = it; extendQueue() } }
+        restored = scope.launch { restore() }
+        scope.launch {
+            restored.join()
+            // The songs are written when they change; collectLatest makes a burst of changes one write.
+            _ui.map { SavedQueue(it.items, it.order, it.orderPos, it.shuffle, it.repeat, it.source) }.distinctUntilChanged().collectLatest { q ->
+                if (q.items.isEmpty()) return@collectLatest   // closing the player keeps the saved queue
+                delay(800)
+                withContext(Dispatchers.IO) { store.save(q) }
+            }
+        }
+        scope.launch {
+            while (true) {
+                delay(5000)
+                if (controller?.isPlaying == true) savePlace()
+            }
+        }
+        scope.launch {
+            _ui.map { Triple(it.current, it.isPlaying, it.hasCurrent) }.distinctUntilChanged().collectLatest { (track, playing, _) -> PlayerWidget.show(app, track, playing) }
+        }
+    }
+
+    fun redrawWidget() { scope.launch { restored.join(); PlayerWidget.show(app, items.getOrNull(index), _ui.value.isPlaying) } }
+
+    private fun savePlace() {
+        val url = items.getOrNull(index)?.url ?: return
+        val at = position()
+        scope.launch(Dispatchers.IO) { store.savePlace(url, at) }
+    }
+
+    /** Bring back the queue of last time, ready to go on where it stopped but not playing. */
+    private suspend fun restore() {
+        val q = withContext(Dispatchers.IO) { store.load() } ?: return
+        if (items.isNotEmpty() || pendingOnConnect != null) return   // something was started in the meantime
+        items = q.items; order = q.order; orderPos = q.pos; index = order[orderPos]; shuffle = q.shuffle; repeat = q.repeat; resumeAt = q.atMs
+        controller?.repeatMode = if (repeat == 2) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        _ui.update {
+            it.copy(
+                items = items, order = order, orderPos = orderPos, index = index, shuffle = shuffle, repeat = repeat, source = q.source, hasCurrent = true,
+                positionMs = resumeAt, durationMs = items[index].durationSec * 1000, videoMode = videoNow(), turn = it.turn + 1, step = 0,
+            )
+        }
+    }
+
+    /** For the widget: works without the app open, also when its process has only just started. */
+    fun outside(action: PlayQueue.() -> Unit) {
+        scope.launch {
+            restored.join()
+            if (controller != null) action() else { pendingOnConnect = { action() }; connect() }
         }
     }
 
@@ -267,6 +345,7 @@ class PlayQueue private constructor(private val app: Application) {
         }
         connect()
         pushState()
+        if (items.isEmpty()) scope.launch { restored.join(); if (items.isEmpty()) restore() }   // reopened after it was closed
     }
 
     fun detach() {
@@ -275,9 +354,9 @@ class PlayQueue private constructor(private val app: Application) {
         releaseIfIdle()
     }
 
-    /** With no UI and nothing queued, let go of PlaybackService so it can stop. */
+    /** With no UI and nothing loaded, let go of PlaybackService so it can stop. */
     private fun releaseIfIdle() {
-        if (viewers == 0 && items.isEmpty()) disconnect()
+        if (viewers == 0 && (items.isEmpty() || (!isCurrentLoaded() && !resolving))) disconnect()
     }
 
     private fun connect() {
@@ -293,6 +372,7 @@ class PlayQueue private constructor(private val app: Application) {
                 controller = f.get().also {
                     it.addListener(listener)
                     it.repeatMode = if (repeat == 2) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF   // a restarted service starts at OFF
+                    if (speed != 1f) it.setPlaybackSpeed(speed)
                 }
                 pushState()
                 // Replay a play request that raced the connection (first tap after a cold launch,
@@ -375,6 +455,61 @@ class PlayQueue private constructor(private val app: Application) {
     /** Play the entry at play position [pos] of the queue as it is. */
     fun jumpTo(pos: Int) { if (pos in order.indices) playAt(pos, userPlay = true, step = 0) }
 
+    /** When the end of the queue is near, add songs like the last one, so the music goes on. */
+    private fun extendQueue() {
+        if (!similarSongs || repeat != 0 || order.isEmpty() || orderPos < order.lastIndex - 1 || similarJob?.isActive == true) return
+        val seed = order.asReversed().firstNotNullOfOrNull { i -> videoIdOf(items[i]) } ?: return   // only the phone's own songs: nothing to go by
+        if (seed == similarFor) return
+        similarFor = seed
+        similarJob = scope.launch {
+            val found = withContext(Dispatchers.IO) { runCatching { YtMusic.similar(seed) }.getOrDefault(emptyList()) }
+            // The queue may have changed while asking.
+            if (items.isEmpty() || repeat != 0 || orderPos < order.lastIndex - 1) return@launch
+            val have = items.mapNotNullTo(HashSet()) { videoIdOf(it) }
+            val new = found.filter { videoIdOf(it) !in have }.take(25)
+            if (new.isEmpty()) return@launch
+            val from = items.size
+            items = items + new
+            order = order + new.indices.map { from + it }
+            Log.i("PULSE", "queue goes on with ${new.size} similar songs")
+            prefetchNext()
+            queueNext()
+            _ui.update { it.copy(items = items, order = order) }
+        }
+    }
+
+    /** The YouTube video behind a track; a download knows where it came from. */
+    private fun videoIdOf(item: StreamItem): String? {
+        val url = if (item.url.startsWith("http")) item.url else DownloadManager.items.value.firstOrNull { it.filePath == item.url }?.url ?: return null
+        return runCatching { Uri.parse(url).getQueryParameter("v") }.getOrNull()
+    }
+
+    fun setSpeed(v: Float) {
+        speed = v
+        controller?.setPlaybackSpeed(v)
+        _ui.update { it.copy(speed = v) }
+    }
+
+    /** Stop playing in [minutes], softly; -1 = when this song ends, 0 = no timer. */
+    fun setSleep(minutes: Int) {
+        sleepJob?.cancel(); sleepJob = null
+        val wasAtEnd = sleepAtEnd
+        sleepAtEnd = minutes == -1
+        if (isCurrentLoaded()) controller?.volume = 1f   // a fade that was under way
+        if (sleepAtEnd) { dropQueued(); controller?.repeatMode = Player.REPEAT_MODE_OFF }
+        else if (wasAtEnd) { controller?.repeatMode = if (repeat == 2) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF; queueNext() }
+        val at = if (minutes > 0) SystemClock.elapsedRealtime() + minutes * 60_000L else 0L
+        _ui.update { it.copy(sleepAt = at, sleepAtEnd = sleepAtEnd) }
+        if (at == 0L) return
+        sleepJob = scope.launch {
+            delay(at - SystemClock.elapsedRealtime() - SLEEP_FADE_MS)
+            for (i in 99 downTo 0) { if (isCurrentLoaded()) controller?.volume = i / 100f; delay(SLEEP_FADE_MS / 100) }
+            controller?.pause()
+            controller?.volume = 1f
+            _ui.update { it.copy(sleepAt = 0L) }
+        }
+    }
+
     fun next() = advance(auto = false)
 
     /** The track before this one, however far this one has played (the cover was swiped, not the button pressed). */
@@ -383,7 +518,7 @@ class PlayQueue private constructor(private val app: Application) {
     fun prev() {
         if (items.isEmpty()) return
         // Media convention: more than 3s into the track, "previous" restarts the current track instead of skipping.
-        if (position() > 3000L) { controller?.seekTo(0); return }
+        if (position() > 3000L) { seekTo(0); return }
         when {
             orderPos > 0 -> playAt(orderPos - 1, userPlay = true, step = -1)   // the order prefix IS the played history, so shuffle-prev retraces actual plays
             repeat == 1 -> playAt(order.lastIndex, userPlay = true, step = -1)
@@ -416,9 +551,10 @@ class PlayQueue private constructor(private val app: Application) {
         // Repeat-one loops inside the player itself, so a finished track never passes through STATE_ENDED
         // (the gap that knocked playback out of the foreground). The queued next track has to go: with
         // repeat-one it isn't next, and leaving repeat-one (or entering repeat-all) changes what is.
-        controller?.repeatMode = if (repeat == 2) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        controller?.repeatMode = if (repeat == 2 && !sleepAtEnd) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         dropQueued()
         queueNext()
+        extendQueue()
         _ui.update { it.copy(repeat = repeat) }
     }
 
@@ -432,7 +568,8 @@ class PlayQueue private constructor(private val app: Application) {
             c.playWhenReady && (live || resolving) -> c.pause()
             resolving -> wantPlay(c)   // it starts when the stream arrives
             // Nothing of the current track is playable (we gave up, or the service restarted): load it.
-            !isCurrentLoaded() -> { failures.reset(); wantPlay(c); load() }
+            // An empty player asked to play answers a moment later by jumping to the start: fill it first, then play.
+            !isCurrentLoaded() -> { failures.reset(); if (c.mediaItemCount == 0) playOnceLoaded = true else wantPlay(c); load(position()) }
             // ENDED keeps playWhenReady, so play() alone is a dead no-op there — restart the track instead.
             c.playbackState == Player.STATE_ENDED -> { c.seekTo(0); wantPlay(c) }
             // After a fatal error the player sits in IDLE, where play() can't do anything without a prepare —
@@ -444,6 +581,11 @@ class PlayQueue private constructor(private val app: Application) {
 
     /** Fully stop and clear the queue (fired by the notification Close button). Resets the UI so the mini-player disappears. */
     fun clearAll() {
+        savePlace()
+        similarJob?.cancel(); similarFor = null
+        setSleep(0)
+        resumeAt = 0L
+        playOnceLoaded = false
         resolveJob?.cancel()
         invalidatePrefetch()
         dropQueued()
@@ -453,7 +595,7 @@ class PlayQueue private constructor(private val app: Application) {
         // Emptied BEFORE the player is: nothing the clearing emits can find a track to advance to.
         items = emptyList(); index = 0; order = emptyList(); orderPos = 0; videoChoice = null; shuffle = false; repeat = 0
         controller?.let { it.repeatMode = Player.REPEAT_MODE_OFF; it.stop(); it.clearMediaItems(); it.volume = 1f }   // stops playback + removes the media notification
-        _ui.update { PlayerUi(videoMode = videoNow(), turn = it.turn) }
+        _ui.update { PlayerUi(videoMode = videoNow(), turn = it.turn, speed = speed) }
         scope.launch(Dispatchers.Main) { releaseIfIdle() }   // posted: we may be inside a controller callback
     }
 
@@ -468,7 +610,10 @@ class PlayQueue private constructor(private val app: Application) {
     }
 
     fun player(): Player? = controller
-    fun seekTo(ms: Long) { if (isCurrentLoaded()) controller?.seekTo(ms.coerceAtLeast(0L)) }
+    fun seekTo(ms: Long) {
+        if (isCurrentLoaded()) controller?.seekTo(ms.coerceAtLeast(0L))
+        else if (items.isNotEmpty() && !resolving) { resumeAt = ms.coerceAtLeast(0L); _ui.update { it.copy(positionMs = resumeAt) } }
+    }
 
     // ---- moving through the queue ----
 
@@ -534,6 +679,8 @@ class PlayQueue private constructor(private val app: Application) {
         resolveJob?.cancel()
         dropQueued()
         loadedId = null
+        resumeAt = 0L
+        if (userPlay) playOnceLoaded = false   // else: the wish to play goes over to the next track
         if (userPlay) failures.reset() else failures.onTrackChanged()
         _ui.update {
             it.copy(
@@ -636,10 +783,11 @@ class PlayQueue private constructor(private val app: Application) {
     private fun setCurrent(c: MediaController, item: StreamItem, source: Source, resumePositionMs: Long) {
         val id = "t${++loadSeq}"
         loadedId = id
-        c.setMediaItem(mediaItemFor(item, source, id))
+        c.setMediaItem(mediaItemFor(item, source, id), resumePositionMs)
         c.volume = 1f
         c.prepare()
-        if (resumePositionMs > 0L) c.seekTo(resumePositionMs)
+        resumeAt = 0L
+        if (playOnceLoaded) { playOnceLoaded = false; wantPlay(c) }
     }
 
     /** The current track can't be had: move on, or give up once too many have failed in a row. */
@@ -651,6 +799,7 @@ class PlayQueue private constructor(private val app: Application) {
     }
 
     private fun giveUp() {
+        playOnceLoaded = false
         controller?.pause()   // releases PlaybackService's between-tracks foreground hold
         _ui.update { it.copy(loading = false, error = "Playback stopped — check your connection") }
     }
@@ -663,9 +812,9 @@ class PlayQueue private constructor(private val app: Application) {
 
     private fun isCurrentLoaded(): Boolean = loadedId != null && controller?.currentMediaItem?.mediaId == loadedId
 
-    /** Where the CURRENT track is: 0 unless it is the one in the player (never another song's position). */
+    /** Where the CURRENT track is: where it will start unless it is the one in the player (never another song's position). */
     private fun position(): Long =
-        controller?.takeIf { isCurrentLoaded() }?.currentPosition?.coerceAtLeast(0L) ?: 0L
+        controller?.takeIf { isCurrentLoaded() }?.currentPosition?.coerceAtLeast(0L) ?: resumeAt
 
     private fun videoFor(item: StreamItem): Boolean =
         item.url != noVideoUrl && (videoChoice ?: (preferVideo && item.url.startsWith("http")))
@@ -719,7 +868,7 @@ class PlayQueue private constructor(private val app: Application) {
     private fun queueNext() {
         val c = controller ?: return
         if (queued != null || queueJob?.isActive == true) return
-        if (resolving || repeat == 2 || items.isEmpty() || order.isEmpty() || !isCurrentLoaded()) return
+        if (resolving || repeat == 2 || sleepAtEnd || items.isEmpty() || order.isEmpty() || !isCurrentLoaded()) return
         if (c.mediaItemCount != 1 || c.playbackState == Player.STATE_IDLE || c.playbackState == Player.STATE_ENDED) return
         val pos: Int
         var wrap: List<Int>? = null
@@ -793,12 +942,13 @@ class PlayQueue private constructor(private val app: Application) {
         MediaItem.Builder()
             .setUri(source.uri)
             .setMediaId(mediaId)
+            .setCustomCacheKey(SongCache.keyFor(item.url, source.uri))
             .setRequestMetadata(
                 MediaItem.RequestMetadata.Builder()
                     // Needed for the extras: on its way to the service, Media3 1.2.1 drops request metadata that has
                     // no media URI or search query (it counts as empty), and the picture was lost with it.
                     .setMediaUri(source.uri)
-                    .setExtras(source.picture?.let { Bundle().apply { putString(EXTRA_PICTURE_URL, it) } })
+                    .setExtras(source.picture?.let { Bundle().apply { putString(EXTRA_PICTURE_URL, it); putString(EXTRA_PICTURE_KEY, SongCache.keyFor(item.url, Uri.parse(it))) } })
                     .build()
             )
             .setMediaMetadata(

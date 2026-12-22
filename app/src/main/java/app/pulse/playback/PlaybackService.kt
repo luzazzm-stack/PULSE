@@ -8,8 +8,8 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
+import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaNotification
@@ -38,6 +38,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     private var session: MediaSession? = null
+    private var fader: SongFader? = null
 
     /**
      * The player handed to MediaSession. The app feeds ExoPlayer ONE MediaItem at a time (on-demand
@@ -49,7 +50,12 @@ class PlaybackService : MediaSessionService() {
         inner: Player,
         val onAdvance: () -> Unit,
         val onPrevious: () -> Unit,
+        val fader: SongFader,
     ) : ForwardingPlayer(inner) {
+
+        // The app's own volume (muting between songs, the sleep timer) and the fade between songs share one knob.
+        override fun setVolume(volume: Float) = fader.setVolume(volume)
+        override fun getVolume(): Float = fader.volume()
 
         override fun getAvailableCommands(): Player.Commands =
             super.getAvailableCommands().buildUpon()
@@ -140,7 +146,7 @@ class PlaybackService : MediaSessionService() {
         super.onCreate()
         setMediaNotificationProvider(HoldAwareProvider(DefaultMediaNotificationProvider(this)))
         val exo = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(JoiningSourceFactory(DefaultMediaSourceFactory(this)))
+            .setMediaSourceFactory(JoiningSourceFactory(this))
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
@@ -152,10 +158,16 @@ class PlaybackService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
 
+        // A sound session of our own from the start, so the equalizer has something to hold on to.
+        exo.audioSessionId = Util.generateAudioSessionIdV21(this)
+        SoundEq.attach(this, exo.audioSessionId)
+        val fade = SongFader(exo).also { it.start(); fader = it }
+
         val player = QueuePlayer(
             exo,
             onAdvance = { session?.broadcastCustomCommand(SessionCommand(CMD_ADVANCE, Bundle.EMPTY), Bundle.EMPTY) },
             onPrevious = { session?.broadcastCustomCommand(SessionCommand(CMD_PREV, Bundle.EMPTY), Bundle.EMPTY) },
+            fader = fade,
         )
         session = MediaSession.Builder(this, player).setCallback(Cb()).build()
     }
@@ -238,6 +250,8 @@ class PlaybackService : MediaSessionService() {
         // If the service ever dies with the bar still posted (system stop, unbind after a Close),
         // the notification must not outlive it.
         dismissNotification()
+        fader?.stop()
+        SoundEq.release()
         session?.run { player.release(); release() }
         session = null
         super.onDestroy()

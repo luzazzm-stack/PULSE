@@ -21,6 +21,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     fun removeFromQueue(at: Int) = queue.removeAt(at)
     fun jumpTo(pos: Int) = queue.jumpTo(pos)
     fun prevTrack() = queue.prevTrack()
+    fun setSpeed(v: Float) = queue.setSpeed(v)
+    fun setSleep(minutes: Int) = queue.setSleep(minutes)
     fun next() = queue.next()
     fun prev() = queue.prev()
     fun toggleShuffle() = queue.toggleShuffle()

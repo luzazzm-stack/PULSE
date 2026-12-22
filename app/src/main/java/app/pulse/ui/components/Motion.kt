@@ -121,7 +121,7 @@ fun PlayPauseIcon(playing: Boolean, tint: Color, size: Dp, modifier: Modifier = 
  * [positionMs] arrives twice a second; in between the bar moves on by itself. [live] = false stops all drawing work.
  */
 @Composable
-fun WaveSeekBar(positionMs: Long, durationMs: Long, playing: Boolean, live: Boolean, onScrub: (Long?) -> Unit, onSeek: (Long) -> Unit, modifier: Modifier = Modifier) {
+fun WaveSeekBar(positionMs: Long, durationMs: Long, playing: Boolean, live: Boolean, onScrub: (Long?) -> Unit, onSeek: (Long) -> Unit, modifier: Modifier = Modifier, speed: Float = 1f) {
     val dur by rememberUpdatedState(durationMs)
     val scrub by rememberUpdatedState(onScrub)
     val seek by rememberUpdatedState(onSeek)
@@ -131,14 +131,14 @@ fun WaveSeekBar(positionMs: Long, durationMs: Long, playing: Boolean, live: Bool
     val anchor = remember { LongArray(2) }   // the last reported position, and when it came
     remember(positionMs) { anchor[0] = positionMs; anchor[1] = System.nanoTime(); positionMs }
     val moving = playing && live
-    LaunchedEffect(moving, positionMs.takeIf { !moving }) {
+    LaunchedEffect(moving, speed, positionMs.takeIf { !moving }) {
         if (!moving) { shown = positionMs.toFloat(); return@LaunchedEffect }
         var last = withFrameNanos { it }
         while (true) withFrameNanos { now ->
             val dt = (now - last) / 1e9f; last = now
             phase = (phase + dt * 5f) % (2 * PI.toFloat())
             // At most 0.7 s past the last report: if the reports stop, the song has too (buffering).
-            val want = anchor[0] + ((System.nanoTime() - anchor[1]) / 1_000_000L).coerceIn(0, 700)
+            val want = anchor[0] + (((System.nanoTime() - anchor[1]) / 1_000_000L).coerceIn(0, 700) * speed).toLong()
             shown = if (abs(want - shown) > 1500f) want.toFloat() else shown + (want - shown) * 0.2f
         }
     }

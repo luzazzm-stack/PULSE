@@ -103,39 +103,3 @@ fun QueueSheet(ui: PlayerUi, onDismiss: () -> Unit, onJump: (Int) -> Unit, onMov
         }
     }
 }
-
-@Composable
-fun LyricsScreen(title: String, artist: String, lyrics: String?, loading: Boolean, onClose: () -> Unit) {
-    // Keep the last non-blank title so the header doesn't collapse to "" during the overlay's
-    // exit after playback is cleared (current -> null mid-exit) — same pattern as QueueSheet above.
-    var lastTitle by remember { mutableStateOf(title) }
-    SideEffect { if (title.isNotBlank()) lastTitle = title }
-    val shownTitle = if (title.isNotBlank()) title else lastTitle
-    // Root tap consumer: header dead areas and the empty/loading panes must not let taps fall
-    // through to the NowPlaying screen (or anything else) stacked behind this overlay.
-    Column(Modifier.fillMaxSize().background(Bg0).pointerInput(Unit) { detectTapGestures { } }.statusBarsPadding()) {
-        Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(44.dp).clickable { onClose() }, contentAlignment = Alignment.Center) {
-                Icon(Icons.Rounded.KeyboardArrowDown, "close", tint = Tx0, modifier = Modifier.size(30.dp))
-            }
-            Spacer(Modifier.width(4.dp))
-            Column(Modifier.weight(1f)) {
-                Text("LYRICS", color = Tx2, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.5.sp)
-                Text(shownTitle, color = Tx0, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-        Box(Modifier.fillMaxSize()) {
-            // Tiny state key (0 loading / 1 empty / 2 lyrics) so the three panes fade into each other.
-            val pane = if (loading) 0 else if (lyrics.isNullOrBlank()) 1 else 2
-            Crossfade(pane, animationSpec = AnimSpecs.fast(), label = "lyricsPane") { p ->
-                when (p) {
-                    0 -> ShimmerHost(Modifier.fillMaxSize()) {
-                        SkeletonLines(12, Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 16.dp))
-                    }
-                    1 -> Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) { Text("Lyrics not available for this track.", color = Tx3, fontSize = 13.sp) }
-                    else -> Text(lyrics.orEmpty(), color = Tx0, fontSize = 16.sp, lineHeight = 26.sp, modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 150.dp))
-                }
-            }
-        }
-    }
-}

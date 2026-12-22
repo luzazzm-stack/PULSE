@@ -439,6 +439,36 @@ object YtMusic {
         }
     }
 
+    /** Songs like [videoId], the way YouTube Music goes on after a song: its "radio". Empty on any failure. */
+    fun similar(videoId: String): List<StreamItem> {
+        val root = post("next", JSONObject().apply {
+            put("videoId", videoId)
+            put("playlistId", "RDAMVM$videoId")
+            put("isAudioOnly", true)
+            put("context", contextClient())
+        }, auth = false) ?: return emptyList()
+        val out = ArrayList<StreamItem>()
+        collectRadio(root, out)
+        return out.filterNot { it.url.endsWith("=$videoId") }.distinctBy { it.url }
+    }
+
+    private fun collectRadio(node: Any?, out: MutableList<StreamItem>) {
+        when (node) {
+            is JSONObject -> {
+                node.o("playlistPanelVideoRenderer")?.let { r ->
+                    val id = r.s("videoId"); val title = r.o("title")?.a("runs").joinRuns()
+                    if (id != null && title.isNotBlank()) out += StreamItem(
+                        "https://www.youtube.com/watch?v=$id", title, r.o("longBylineText")?.a("runs").joinRuns(),
+                        parseClock(r.o("lengthText")?.a("runs").joinRuns()), r.o("thumbnail")?.a("thumbnails")?.let { t -> t.obj(t.length() - 1)?.s("url") },
+                    )
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) collectRadio(node.opt(keys.next()), out)
+            }
+            is JSONArray -> for (i in 0 until node.length()) collectRadio(node.opt(i), out)
+        }
+    }
+
     /** Fetch lyrics for a video, or null if unavailable. */
     fun lyrics(videoId: String): String? {
         val next = post("next", JSONObject().apply { put("videoId", videoId); put("context", contextClient()) }, auth = false)

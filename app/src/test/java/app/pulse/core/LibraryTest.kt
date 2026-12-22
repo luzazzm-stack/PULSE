@@ -13,6 +13,7 @@ class LibraryTest {
         assertEquals("Luis Fonsi & Daddy Yankee", artistOf("Song • Luis Fonsi & Daddy Yankee • Despacito • 3:49"))
         assertEquals("VIDA", albumOf("Luis Fonsi & Daddy Yankee • VIDA • 3:51"))
         assertNull(albumOf("Uiia Cat • 1.2B views • 3:17"))
+        assertNull(albumOf("Art Remix • 5.9M views • 95K likes"))
         assertEquals("Adele", artistOf("Adele"))
         assertNull(artistOf(""))
     }

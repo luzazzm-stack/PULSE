@@ -6,6 +6,8 @@ import app.pulse.core.FavoritesStore
 import app.pulse.core.HistoryStore
 import app.pulse.core.Quality
 import app.pulse.core.SettingsStore
+import app.pulse.playback.SongCache
+import app.pulse.playback.SongFader
 import app.pulse.core.NewPipeDownloader
 import app.pulse.core.OnboardingStore
 import app.pulse.core.PlaylistStore
@@ -38,7 +40,7 @@ class PulseApp : Application(), ImageLoaderFactory {
         // Load the (Keystore-decrypted) session cookie OFF the main thread so the crypto never delays cold start;
         // HomeViewModel re-fetches the home when AuthStore.connected flips true.
         CoroutineScope(Dispatchers.IO + SupervisorJob()).launch { AuthStore.load(this@PulseApp) }
-        CoroutineScope(Dispatchers.IO + SupervisorJob()).launch { SettingsStore.flow(this@PulseApp).collect { Quality.set(it) } }
+        CoroutineScope(Dispatchers.IO + SupervisorJob()).launch { SettingsStore.flow(this@PulseApp).collect { Quality.set(it); SongFader.fadeMs = it.fadeSec * 1000L; SongCache.setMax(it.cacheMb) } }
     }
 
     override fun newImageLoader(): ImageLoader =
