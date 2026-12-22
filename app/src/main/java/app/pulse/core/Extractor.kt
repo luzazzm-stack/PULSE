@@ -1,9 +1,12 @@
 package app.pulse.core
 
 import org.schabi.newpipe.extractor.Image
+import org.schabi.newpipe.extractor.MediaFormat
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.kiosk.KioskInfo
 import org.schabi.newpipe.extractor.search.SearchInfo
+import org.schabi.newpipe.extractor.stream.AudioStream
+import org.schabi.newpipe.extractor.stream.AudioTrackType
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
@@ -30,12 +33,9 @@ object Extractor {
 
     fun streamInfo(url: String): StreamData {
         val info = StreamInfo.getInfo(yt, url)
-        val progressiveAudio = info.audioStreams.filter { it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
-        val audioUrl = progressiveAudio.maxByOrNull { it.averageBitrate }?.content
-        val m4aUrl = progressiveAudio
-            .filter { it.format == org.schabi.newpipe.extractor.MediaFormat.M4A }
-            .maxByOrNull { it.averageBitrate }
-            ?.content
+        val audio = info.audioStreams.filter { it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }.map { it.toOption() }
+        val audioUrl = bestAudio(audio)?.url
+        val m4aUrl = bestAudio(audio.filter { it.m4a })?.url
         val videoUrl = info.videoStreams
             .filter { it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
             .maxByOrNull { it.resolution.heightValue() }
@@ -51,6 +51,18 @@ object Extractor {
             m4aUrl = m4aUrl,
         )
     }
+
+    private fun AudioStream.toOption() = AudioOption(
+        url = content,
+        bitrate = averageBitrate,
+        codec = codec.orEmpty(),
+        m4a = format == MediaFormat.M4A,
+        channels = itagItem?.audioChannels ?: 0,
+        original = audioTrackType == AudioTrackType.ORIGINAL,
+        // NewPipe doesn't pass on which track is the default; with no type at all there is only one.
+        defaultTrack = audioTrackType == null,
+        drc = urlHasTag(content, "drc", "1"),
+    )
 
     private fun StreamInfoItem.toItem() = StreamItem(
         url = url,
