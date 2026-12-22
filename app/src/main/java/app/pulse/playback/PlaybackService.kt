@@ -22,8 +22,8 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 
 // Custom session commands bridging the notification/lock-screen/Bluetooth buttons to the app's manual
-// on-demand queue (which lives in PlayerViewModel, connected as a MediaController):
-//  - ADVANCE / PREV are broadcast FROM the service TO the ViewModel controller when a skip button fires.
+// on-demand queue (PlayQueue, connected as a MediaController):
+//  - ADVANCE / PREV are broadcast FROM the service TO the PlayQueue controller when a skip button fires.
 //  - STOP is sent FROM the notification's Close button TO the service Callback.
 const val CMD_ADVANCE = "app.pulse.ADVANCE"
 const val CMD_PREV = "app.pulse.PREV"
@@ -32,7 +32,7 @@ const val CMD_STOP = "app.pulse.STOP"
 class PlaybackService : MediaSessionService() {
 
     companion object {
-        /** True while a PlayerViewModel (which owns the real queue and starts every next track) is alive. */
+        /** True while PlayQueue (which owns the real queue and starts every next track) is connected. */
         @Volatile var queueOwnerAlive = false
     }
 
@@ -42,7 +42,7 @@ class PlaybackService : MediaSessionService() {
      * The player handed to MediaSession. The app feeds ExoPlayer ONE MediaItem at a time (on-demand
      * stream resolution), so the timeline never has a next/prev item. This wrapper fakes the seek
      * commands' availability — which is what makes DefaultMediaNotificationProvider draw the prev/next
-     * buttons — and routes every skip dispatch path back to the ViewModel's real queue via broadcasts.
+     * buttons — and routes every skip dispatch path back to the real queue via broadcasts.
      */
     private class QueuePlayer(
         inner: Player,
@@ -72,7 +72,7 @@ class PlaybackService : MediaSessionService() {
 
         // Intercept every skip dispatch path (notification uses seekToNext/Previous; the legacy/BT
         // MediaSessionCompat stub uses the *MediaItem variants). Do NOT call super — there is no real
-        // timeline to navigate; the ViewModel swaps in the next resolved MediaItem instead.
+        // timeline to navigate; PlayQueue swaps in the next resolved MediaItem instead.
         override fun seekToNext() = onAdvance()
         override fun seekToNextMediaItem() = onAdvance()
         override fun seekToPrevious() = onPrevious()
@@ -86,7 +86,7 @@ class PlaybackService : MediaSessionService() {
             controller: MediaSession.ControllerInfo,
         ): MediaSession.ConnectionResult {
             // Grant the three custom commands to EVERY controller (including the internal media-notification
-            // controller and the ViewModel controller) or the Close button + skip broadcasts silently no-op.
+            // controller and the PlayQueue controller) or the Close button + skip broadcasts silently no-op.
             val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
                 .add(SessionCommand(CMD_ADVANCE, Bundle.EMPTY))
                 .add(SessionCommand(CMD_PREV, Bundle.EMPTY))
@@ -113,19 +113,19 @@ class PlaybackService : MediaSessionService() {
             args: Bundle,
         ): ListenableFuture<SessionResult> = when (customCommand.customAction) {
             CMD_STOP -> {
-                // Tell the ViewModel to reset its UI (hide the mini-player), then tear down playback + the
+                // Tell PlayQueue to drop the queue (hides the mini-player), then tear down playback + the
                 // notification. pause() first so playWhenReady goes false and no foreground-worthiness check
                 // (Media3's shouldRunInForeground, our onTaskRemoved) can still count this session as
-                // playing. stop() BEFORE clearMediaItems() so the player goes to IDLE (not ENDED) and the
-                // ViewModel never treats the close as an end-of-track auto-advance.
+                // playing. stop() BEFORE clearMediaItems() so the player goes to IDLE (not ENDED) and nothing
+                // treats the close as an end-of-track auto-advance.
                 session.broadcastCustomCommand(SessionCommand(CMD_STOP, Bundle.EMPTY), Bundle.EMPTY)
                 session.player.pause()
                 session.player.stop()
                 session.player.clearMediaItems()
                 // Media3 1.2.1's own removal (its internal notification controller reacting to IDLE + empty
                 // timeline) is a chain of async posted updates that reliably fails to clear the bar on device
-                // — and stopSelf() below is a NO-OP while the ViewModel's app-lifetime MediaController keeps
-                // this service bound, so nothing else would ever demote us. Remove the notification
+                // — and stopSelf() below is a NO-OP while a MediaController (PlayQueue lets go only once the UI is
+                // gone too) keeps this service bound, so nothing else would ever demote us. Remove the notification
                 // deterministically, right here.
                 dismissNotification()
                 stopSelf()   // harmless while bound; real teardown for the nothing-bound case
@@ -175,11 +175,11 @@ class PlaybackService : MediaSessionService() {
 
     /**
      * True while playback is still WANTED but the player is between streams: a track just errored (IDLE)
-     * or ended (ENDED) and the ViewModel is resolving what plays next. Media3 1.2.1 drops the service out
+     * or ended (ENDED) and PlayQueue is resolving what plays next. Media3 1.2.1 drops the service out
      * of the foreground in exactly that window, and on Android 12+ it may not get back in from the
      * background ("Background started FGS: Disallowed" on the phone). Out of the foreground, the app was then
      * killed within minutes ("excessive cpu" — decoding audio is too much for a plain background app) and the
-     * music stopped for good. Every give-up path in the ViewModel pauses first, which ends the hold.
+     * music stopped for good. Every give-up path in PlayQueue pauses first, which ends the hold.
      */
     private fun holdingForeground(): Boolean {
         if (!queueOwnerAlive) return false   // nobody left to start the next track — let it go
@@ -213,16 +213,17 @@ class PlaybackService : MediaSessionService() {
     // Media3 1.2.1's MediaSessionService does NOT override onTaskRemoved (verified against the 1.2.1
     // artifact: the base is plain Service, a no-op), so this override is the only handling. When the
     // user swipes the APP away with playback stopped/paused (or never started), the session +
-    // notification must die with it; only an actively-playing session survives the swipe.
+    // notification + queue must die with it; a playing session, or one between two tracks, survives the swipe.
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = session?.player
-        // "Actively playing" must be playback INTENT (mirrors the ViewModel's isPlaying): ENDED (queue
+        // "Actively playing" must be playback INTENT (mirrors PlayQueue's isPlaying): ENDED (queue
         // finished) and IDLE (fatal error / circuit breaker) both KEEP playWhenReady=true, so checking
         // playWhenReady alone left the service — and, in the ENDED case, its still-posted paused-style
         // notification — alive as a zombie after the user swiped the app away.
         val activelyPlaying = player != null && player.playWhenReady && player.mediaItemCount > 0 &&
             player.playbackState != Player.STATE_ENDED && player.playbackState != Player.STATE_IDLE
-        if (!activelyPlaying) {
+        if (!activelyPlaying && !holdingForeground()) {
+            session?.broadcastCustomCommand(SessionCommand(CMD_STOP, Bundle.EMPTY), Bundle.EMPTY)
             player?.pause()
             player?.stop()
             player?.clearMediaItems()

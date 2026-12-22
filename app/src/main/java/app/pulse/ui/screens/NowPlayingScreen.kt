@@ -204,6 +204,8 @@ fun NowPlayingScreen(
                 AndroidView(
                     factory = { ctx -> PlayerView(ctx).apply { useController = false; setPlayer(player) } },
                     update = { it.player = player },
+                    // The controller outlives this screen: don't let it keep a listener on a dead view.
+                    onRelease = { it.player = null },
                     modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(14.dp)),
                 )
             } else {

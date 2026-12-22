@@ -119,4 +119,7 @@ dependencies {
     // Vendored rather than pulled from JitPack because that build is broken (only a cached
     // artifact serves); the local copy makes CI reproducible. Used by download/Mp3Transcoder.kt.
     implementation(files("libs/TAndroidLame-1.1.aar"))
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")   // the real org.json: android.jar's is a stub in JVM tests
 }
