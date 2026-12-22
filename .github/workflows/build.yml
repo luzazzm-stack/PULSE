@@ -20,23 +20,26 @@ jobs:
       - uses: gradle/actions/setup-gradle@v3
         with:
           gradle-version: '8.5'
-      - name: Ensure fixed signing keystore
+      # The key is a repository secret, never a file in the repo. Without it the build is only a check.
+      - name: Signing key
+        id: signing
+        env:
+          KEY_B64: ${{ secrets.PULSE_KEY_B64 }}
+          KEY_PROPS: ${{ secrets.PULSE_KEY_PROPS }}
         run: |
-          mkdir -p keystore
-          if [ ! -f keystore/pulse-debug.jks ]; then
-            keytool -genkeypair -v -keystore keystore/pulse-debug.jks \
-              -storepass pulsekey -keypass pulsekey -alias pulse \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=PULSE,O=PULSE,C=NP"
-            echo "generated new keystore"
-          else
-            echo "using committed keystore"
+          if [ -n "$KEY_B64" ] && [ -n "$KEY_PROPS" ]; then
+            mkdir -p "$RUNNER_TEMP/signing"
+            printf '%s' "$KEY_B64" | base64 -d > "$RUNNER_TEMP/signing/pulse.jks"
+            printf '%s\n' "$KEY_PROPS" > "$RUNNER_TEMP/signing/pulse.properties"
+            echo "PULSE_SIGNING=$RUNNER_TEMP/signing/pulse.properties" >> "$GITHUB_ENV"
+            echo "ready=true" >> "$GITHUB_OUTPUT"
           fi
       - run: gradle assembleDebug --no-daemon --stacktrace
       # The Actions artifact storage quota is account-wide and only recalculates every 6-12h, so
       # uploads stay blocked even after deleting old artifacts. Publish the APKs to a Release instead
       # (Release asset storage is separate) so they can always be downloaded.
       - name: Publish APKs to a Release
+        if: steps.signing.outputs.ready == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

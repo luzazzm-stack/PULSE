@@ -1,7 +1,15 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+// The signing key lives outside the repo (public repo: a committed key lets anyone sign a fake update).
+// PULSE_SIGNING = path of a properties file with storeFile (relative to it), storePassword, keyAlias, keyPassword.
+// Without it, builds are signed with this machine's own debug key and can't update an installed release.
+val signingFile = file(System.getenv("PULSE_SIGNING") ?: "${System.getProperty("user.home")}/.local/secrets/android-signing/pulse.properties")
+val signingProps = Properties().apply { if (signingFile.exists()) signingFile.inputStream().use { load(it) } }
 
 android {
     namespace = "app.pulse"
@@ -18,11 +26,11 @@ android {
     }
 
     signingConfigs {
-        create("shared") {
-            storeFile = rootProject.file("keystore/pulse-debug.jks")
-            storePassword = "pulsekey"
-            keyAlias = "pulse"
-            keyPassword = "pulsekey"
+        if (signingFile.exists()) create("shared") {
+            storeFile = signingFile.resolveSibling(signingProps.getProperty("storeFile"))
+            storePassword = signingProps.getProperty("storePassword")
+            keyAlias = signingProps.getProperty("keyAlias")
+            keyPassword = signingProps.getProperty("keyPassword")
         }
     }
 
@@ -36,9 +44,7 @@ android {
         }
         debug {
             isMinifyEnabled = false
-            if (rootProject.file("keystore/pulse-debug.jks").exists()) {
-                signingConfig = signingConfigs.getByName("shared")
-            }
+            signingConfigs.findByName("shared")?.let { signingConfig = it }
         }
     }
     // Two side-by-side builds, one per candidate logo (different applicationId so both install at once).

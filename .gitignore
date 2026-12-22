@@ -9,3 +9,7 @@
 .externalNativeBuild
 .cxx
 .lastrun
+
+# Signing keys never belong in the repo
+*.jks
+*.keystore
