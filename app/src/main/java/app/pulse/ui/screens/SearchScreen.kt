@@ -67,6 +67,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.pulse.SearchState
+import app.pulse.TAB_ALBUMS
+import app.pulse.TAB_ARTISTS
+import app.pulse.core.HomeCard
 import app.pulse.core.MoodCategory
 import app.pulse.core.StreamItem
 import app.pulse.ui.components.AnimSpecs
@@ -122,6 +125,7 @@ fun SearchScreen(
     onOpenCategory: (MoodCategory) -> Unit,
     onDownload: (StreamItem) -> Unit,
     onMore: (StreamItem) -> Unit,
+    onOpenPage: (String) -> Unit,
 ) {
     // Kick the moods & genres fetch the first time this tab composes — the ViewModel dedupes it to
     // at most one request per process, so re-entering the tab is free.
@@ -177,12 +181,15 @@ fun SearchScreen(
                         Column(Modifier.fillMaxSize()) {
                             ResultTabs(s.tab, onTab)
                             Box(Modifier.fillMaxSize()) {
+                                val pageTab = s.tab >= TAB_ALBUMS
+                                val nothing = if (pageTab) s.pages.isEmpty() else s.results.isEmpty()
                                 val results = when {
                                     // In flight with nothing to show yet: skeleton rows, not a bare spinner.
-                                    s.loading && s.results.isEmpty() -> ResultsBranch.Skeleton
+                                    s.loading && nothing -> ResultsBranch.Skeleton
                                     s.loading -> ResultsBranch.Spinner
                                     s.error != null -> ResultsBranch.Error
-                                    s.results.isEmpty() -> ResultsBranch.Empty
+                                    nothing -> ResultsBranch.Empty
+                                    pageTab -> ResultsBranch.Pages
                                     else -> ResultsBranch.List
                                 }
                                 Crossfade(results, animationSpec = AnimSpecs.fast(), label = "searchResults") { r ->
@@ -196,6 +203,12 @@ fun SearchScreen(
                                         // isNotEmpty guard: List can only be current when s.results is
                                         // non-empty, but this lambda also re-runs for the OUTGOING
                                         // branch of the inner crossfade, whose list may be gone.
+                                        ResultsBranch.Pages -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 150.dp)) {
+                                            item { SectionLabel(if (s.tab == TAB_ARTISTS) "ARTISTS" else "ALBUMS") }
+                                            itemsIndexed(s.pages, key = { i, it -> "${it.browseId}$i" }) { _, page ->
+                                                PageRow(page, round = s.tab == TAB_ARTISTS) { page.browseId?.let(onOpenPage) }
+                                            }
+                                        }
                                         ResultsBranch.List -> if (s.results.isNotEmpty()) LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 150.dp)) {
                                             item { TopResult(s.results[0], s.results[0].url == currentUrl, isPlaying) { onPlay(s.results, 0) } }
                                             item { SectionLabel(if (s.tab == 2) "VIDEOS" else "SONGS") }
@@ -218,7 +231,7 @@ fun SearchScreen(
 private enum class SearchBranch { Suggestions, Idle, Results }
 
 /** Branch key for the results area under the tabs. */
-private enum class ResultsBranch { Skeleton, Spinner, Error, Empty, List }
+private enum class ResultsBranch { Skeleton, Spinner, Error, Empty, List, Pages }
 
 /** In-flight placeholder: ONE ShimmerHost, ~8 fake rows mirroring SearchRow's geometry. */
 @Composable
@@ -287,6 +300,22 @@ private fun SearchRow(item: StreamItem, isCurrent: Boolean, isPlaying: Boolean, 
         }
         Box(Modifier.size(36.dp).clickable { onMore() }, contentAlignment = Alignment.Center) {
             Icon(Icons.Rounded.MoreVert, "more", tint = Tx2, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+/** An album or artist result: tapping it opens its page. */
+@Composable
+private fun PageRow(page: HomeCard, round: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().height(60.dp).clickable { onClick() }.padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Thumb(page.thumbnailUrl, Modifier.size(48.dp), if (round) 24.dp else 8.dp)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(page.title, color = Tx0, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(page.subtitle, color = Tx1, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

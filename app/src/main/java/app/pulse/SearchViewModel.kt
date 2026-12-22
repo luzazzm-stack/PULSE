@@ -5,6 +5,7 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.pulse.core.CategoryArtStore
+import app.pulse.core.HomeCard
 import app.pulse.core.MoodCategory
 import app.pulse.core.RecentSearchStore
 import app.pulse.core.StreamItem
@@ -21,11 +22,16 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
+const val TAB_ALBUMS = 3
+const val TAB_ARTISTS = 4
+
 @Immutable
 data class SearchState(
     val query: String = "",
     val loading: Boolean = false,
     val results: List<StreamItem> = emptyList(),
+    /** Albums / Artists tab results: rows that open a page. */
+    val pages: List<HomeCard> = emptyList(),
     val searched: Boolean = false,
     val error: String? = null,
     val recents: List<String> = emptyList(),
@@ -104,14 +110,19 @@ class SearchViewModel(private val app: Application) : AndroidViewModel(app) {
         addRecent(q)
         job?.cancel()
         suggestJob?.cancel()
-        val videos = _state.value.tab == 2
+        val tab = _state.value.tab
         _state.update { it.copy(loading = true, error = null, searched = true, suggestions = emptyList()) }
         job = viewModelScope.launch {
-            val res = withContext(Dispatchers.IO) { runCatching { YtMusic.search(q, videos) } }
-            res.onSuccess { list -> _state.update { it.copy(loading = false, results = list) } }
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    if (tab >= TAB_ALBUMS) emptyList<StreamItem>() to YtMusic.searchPages(q, artists = tab == TAB_ARTISTS)
+                    else YtMusic.search(q, videos = tab == 2) to emptyList<HomeCard>()
+                }
+            }
+            res.onSuccess { (tracks, pages) -> _state.update { it.copy(loading = false, results = tracks, pages = pages) } }
                 .onFailure { e ->
                     android.util.Log.e("Emma/Search", "search failed", e)
-                    _state.update { it.copy(loading = false, error = e.message ?: e.javaClass.simpleName, results = emptyList()) }
+                    _state.update { it.copy(loading = false, error = e.message ?: e.javaClass.simpleName, results = emptyList(), pages = emptyList()) }
                 }
         }
     }
@@ -126,7 +137,7 @@ class SearchViewModel(private val app: Application) : AndroidViewModel(app) {
     /** Return to the idle screen (recents + browse) from results. */
     fun clearQuery() {
         job?.cancel(); suggestJob?.cancel()
-        _state.update { it.copy(query = "", results = emptyList(), searched = false, loading = false, error = null, suggestions = emptyList()) }
+        _state.update { it.copy(query = "", results = emptyList(), pages = emptyList(), searched = false, loading = false, error = null, suggestions = emptyList()) }
     }
 
     fun clearRecents() {

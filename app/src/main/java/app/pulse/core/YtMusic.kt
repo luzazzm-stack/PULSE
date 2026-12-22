@@ -156,6 +156,38 @@ object YtMusic {
     /** Type-ahead suggestions for the search box via music/get_search_suggestions (anonymous — the
      *  query rides in the JSON body like search()). NEVER throws: suggestions are decoration, not
      *  content, so any failure (offline, rate-limit HTML, shape change) just yields an empty list. */
+    /** Album or artist search: rows that open a page (see [browse]), not tracks to play. Throws when unreachable. */
+    fun searchPages(query: String, artists: Boolean): List<HomeCard> {
+        val body = JSONObject().apply {
+            put("query", query)
+            put("params", if (artists) "EgWKAQIgAWoMEAMQBBAJEAoQBRAV" else "EgWKAQIYAWoMEAMQBBAJEAoQBRAV")
+            put("context", contextClient())
+        }
+        val root = post("search", body, auth = false) ?: throw IOException("Search unreachable — network error or rate-limited")
+        val out = ArrayList<HomeCard>()
+        // By id prefix, so that if YouTube ever ignores the filter the tab shows "no results", not the wrong kind.
+        collectPages(root, if (artists) "UC" else "MPRE", out)
+        return out.distinctBy { it.browseId }
+    }
+
+    private fun collectPages(node: Any?, idPrefix: String, out: MutableList<HomeCard>) {
+        when (node) {
+            is JSONObject -> {
+                node.o("musicResponsiveListItemRenderer")?.let { r ->
+                    val id = r.o("navigationEndpoint")?.o("browseEndpoint")?.s("browseId")
+                    if (id != null && id.startsWith(idPrefix)) {
+                        val flex = r.a("flexColumns")
+                        fun column(i: Int) = flex?.obj(i)?.o("musicResponsiveListItemFlexColumnRenderer")?.o("text")?.a("runs").joinRuns()
+                        out.add(HomeCard(column(0), column(1), r.thumbUrl(), null, id))
+                    }
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) collectPages(node.opt(keys.next()), idPrefix, out)
+            }
+            is JSONArray -> for (i in 0 until node.length()) collectPages(node.opt(i), idPrefix, out)
+        }
+    }
+
     fun searchSuggestions(query: String): List<String> {
         if (query.isBlank()) return emptyList()
         val body = JSONObject().apply {
@@ -348,7 +380,12 @@ object YtMusic {
             ?: if (browseId == LIKED_BROWSE_ID) "Liked Music" else "Playlist"
         val subtitle = header?.o("subtitle")?.a("runs").joinRuns()
         val thumb = header?.thumbUrl() ?: tracks.firstOrNull()?.thumbnailUrl
-        return BrowseResult(title, subtitle, thumb, tracks.distinctBy { it.url })
+        // An album's track rows carry neither artist nor cover: both are the album's.
+        val albumArtist = if (browseId.startsWith("MPRE")) header?.o("straplineTextOne")?.a("runs").joinRuns() else ""
+        val filled = if (!browseId.startsWith("MPRE")) tracks else tracks.map {
+            it.copy(uploader = it.uploader.ifBlank { albumArtist }, thumbnailUrl = it.thumbnailUrl ?: thumb)
+        }
+        return BrowseResult(title, subtitle, thumb, filled.distinctBy { it.url })
     }
 
     /** Cap on pages per browse — 100 tracks each, so 50 pages is a 5,000-song list. */

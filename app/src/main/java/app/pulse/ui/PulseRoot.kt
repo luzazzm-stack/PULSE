@@ -497,6 +497,7 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
                     onPlayPlaylist = { list -> play(list, 0) },
                     onOpenDownloads = { tab = PulseTab.Downloads },
                     connected = connected,
+                    onOpenPage = { detailBrowseId = it },
                     onOpenLiked = { if (connected) detailBrowseId = YtMusic.LIKED_BROWSE_ID else startConnect() },
                 )
                 PulseTab.Downloads -> DownloadsScreen(
