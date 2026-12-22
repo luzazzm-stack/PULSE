@@ -323,7 +323,7 @@ object YtMusic {
         // Long playlists arrive 100 tracks a page (Liked Music showed exactly its first 100): follow the
         // continuation token until the list is exhausted. Stops on a repeated token or a page that adds
         // nothing, so a stale token can't spin, and on a network failure keeps what it has.
-        var continuation = findContinuation(root)
+        var continuation = nextPageToken(root, firstPage = true)
         val seen = HashSet<String>()
         var pages = 1
         while (continuation != null && seen.add(continuation.token) && pages < MAX_BROWSE_PAGES) {
@@ -337,7 +337,7 @@ object YtMusic {
             val before = tracks.size
             collectTracks(page, tracks)
             if (tracks.size == before) break
-            continuation = findContinuation(page)
+            continuation = nextPageToken(page, firstPage = false)
         }
         android.util.Log.i("PULSE", "browse $browseId: ${tracks.size} tracks over $pages page(s)")
         val header = listOf(
@@ -351,35 +351,8 @@ object YtMusic {
         return BrowseResult(title, subtitle, thumb, tracks.distinctBy { it.url })
     }
 
-    /** A playlist page's "more" token. YouTube uses two shapes: the newer continuationItemRenderer carries a
-     *  continuationCommand token sent in the request BODY; the older nextContinuationData token goes in the
-     *  URL (ctoken/continuation, type=next). */
-    private class Continuation(val token: String, val inBody: Boolean)
-
     /** Cap on pages per browse — 100 tracks each, so 50 pages is a 5,000-song list. */
     private const val MAX_BROWSE_PAGES = 50
-
-    /** The track shelf's continuation, if any. Searched inside the shelf first — the surrounding section list
-     *  can carry its own (unrelated) continuation; a continuation page has no shelf wrapper, so fall back to
-     *  the whole response. */
-    private fun findContinuation(root: JSONObject): Continuation? {
-        val shelf = findFirst(root, "musicPlaylistShelfRenderer") ?: findFirst(root, "musicShelfRenderer")
-            ?: findFirst(root, "musicPlaylistShelfContinuation") ?: findFirst(root, "musicShelfContinuation")
-        return findContinuationIn(shelf) ?: findContinuationIn(root)
-    }
-
-    private fun findContinuationIn(node: Any?): Continuation? {
-        when (node) {
-            is JSONObject -> {
-                node.o("continuationCommand")?.s("token")?.let { return Continuation(it, inBody = true) }
-                node.o("nextContinuationData")?.s("continuation")?.let { return Continuation(it, inBody = false) }
-                val keys = node.keys()
-                while (keys.hasNext()) findContinuationIn(node.opt(keys.next()))?.let { return it }
-            }
-            is JSONArray -> for (i in 0 until node.length()) findContinuationIn(node.opt(i))?.let { return it }
-        }
-        return null
-    }
 
     private fun fetchContinuation(c: Continuation, auth: Boolean): JSONObject? {
         val body = JSONObject().put("context", contextClient())
@@ -422,18 +395,6 @@ object YtMusic {
             2 -> (parts[0] * 60 + parts[1]).toLong()
             else -> 0
         }
-    }
-
-    private fun findFirst(node: Any?, key: String): JSONObject? {
-        when (node) {
-            is JSONObject -> {
-                node.optJSONObject(key)?.let { return it }
-                val keys = node.keys()
-                while (keys.hasNext()) findFirst(node.opt(keys.next()), key)?.let { return it }
-            }
-            is JSONArray -> for (i in 0 until node.length()) findFirst(node.opt(i), key)?.let { return it }
-        }
-        return null
     }
 
     /** Fetch lyrics for a video, or null if unavailable. */
