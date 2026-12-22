@@ -40,6 +40,10 @@ object Extractor {
             .filter { it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
             .maxByOrNull { it.resolution.heightValue() }
             ?.content
+        val videoOnly = bestVideoOnly(
+            info.videoOnlyStreams.filter { it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
+                .map { VideoOption(it.content, it.codec.orEmpty(), it.resolution.heightValue(), it.fps, it.bitrate) },
+        )
         return StreamData(
             url = url,
             title = info.name,
@@ -49,6 +53,7 @@ object Extractor {
             audioUrl = audioUrl,
             videoUrl = videoUrl,
             m4aUrl = m4aUrl,
+            videoOnlyUrl = videoOnly?.url,
         )
     }
 

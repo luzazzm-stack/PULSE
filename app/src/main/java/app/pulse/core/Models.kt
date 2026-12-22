@@ -21,6 +21,7 @@ data class StreamData(
     val audioUrl: String?,   // best progressive audio (for playback / M4A download)
     val videoUrl: String?,   // best progressive muxed MP4 (for max-quality video download)
     val m4aUrl: String? = null,   // best AAC-in-MP4 audio (M4A download; audioUrl is often WebM/Opus)
+    val videoOnlyUrl: String? = null,   // H.264 picture without sound, for when there is no muxed file: joined with the audio
 )
 
 fun Long.secToClock(): String {

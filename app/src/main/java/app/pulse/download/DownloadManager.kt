@@ -364,13 +364,13 @@ object DownloadManager {
         val url = resolveStream(start)
         when {
             url == null -> false
-            fetchMedia(url, into, onProgress) -> true
+            fetchStreams(url, into, onProgress) -> true
             else -> {
                 // YouTube refuses some stream URLs outright (403), and a fresh one usually works: try once more.
                 Log.i("PULSE/DL", "stream refused for ${start.id} — resolving again")
                 StreamResolver.evict(start.url)
                 val fresh = resolveStream(start, refused = true)
-                fresh != null && fetchMedia(fresh, into, onProgress)
+                fresh != null && fetchStreams(fresh, into, onProgress)
             }
         }
     } catch (e: IOException) {
@@ -378,27 +378,47 @@ object DownloadManager {
         false
     }
 
+    /** What to fetch: [url], plus the separate [sound] to join with it when [url] is picture only. */
+    private class Streams(val url: String, val sound: String? = null)
+
+    private suspend fun fetchStreams(s: Streams, into: File, onProgress: (Float) -> Unit): Boolean {
+        if (s.sound == null) return fetchMedia(s.url, into, onProgress)
+        val picture = File(into.path + ".v.tmp")
+        val sound = File(into.path + ".a.tmp")
+        try {
+            // The picture is nearly all of the bytes.
+            if (!fetchMedia(s.url, picture) { p -> onProgress(p * 0.9f) }) return false
+            if (!fetchMedia(s.sound, sound) { p -> onProgress(0.9f + p * 0.1f) }) return false
+            Mp4Join.join(picture, sound, into)
+            return true
+        } finally {
+            picture.delete(); sound.delete()
+        }
+    }
+
     /**
      * The stream URL for [start]'s format, or null. Each format gets the container its name promises: the playback
      * pick (audioUrl) is usually WebM/Opus, which other players reject as .m4a or .mp4 — so M4A insists on
-     * AAC-in-MP4, and MP4 without muxed video falls back to that audio-only MP4, never to WebM. After a [refused]
-     * URL the fast path's new one is only used if it is actually served; otherwise NewPipe's is.
+     * AAC-in-MP4, and MP4 is the muxed file, else picture and sound to join, else that audio-only MP4, never WebM.
+     * After a [refused] URL the new one is only used if it is actually served; otherwise a second try's is.
      */
-    private fun resolveStream(start: DownloadItem, refused: Boolean = false): String? {
+    private fun resolveStream(start: DownloadItem, refused: Boolean = false): Streams? {
         val t0 = System.nanoTime()
         val data = runCatching { StreamResolver.resolve(start.url) }.getOrNull()
         Log.i("PULSE/DL", "resolved ${start.id} in ${(System.nanoTime() - t0) / 1_000_000} ms")
-        // The fast iOS answer can lack a format that NewPipe's full extraction lists — only then pay for one.
+        // One answer can lack a format that another has — only then pay for a second.
         val full by lazy { runCatching { Extractor.streamInfo(start.url) }.getOrNull() }
-        fun choose(first: () -> StreamData?, second: () -> StreamData?): String? = when (start.format) {
-            DlFormat.MP4 -> first()?.videoUrl ?: second()?.videoUrl ?: first()?.m4aUrl ?: second()?.m4aUrl
-            DlFormat.M4A -> first()?.m4aUrl ?: second()?.m4aUrl
+        fun video(d: StreamData?): Streams? = d?.videoUrl?.let { Streams(it) }
+            ?: d?.videoOnlyUrl?.let { v -> d.m4aUrl?.let { Streams(v, it) } }
+        fun choose(first: () -> StreamData?, second: () -> StreamData?): Streams? = when (start.format) {
+            DlFormat.MP4 -> video(first()) ?: video(second()) ?: (first()?.m4aUrl ?: second()?.m4aUrl)?.let { Streams(it) }
+            DlFormat.M4A -> (first()?.m4aUrl ?: second()?.m4aUrl)?.let { Streams(it) }
             // AAC is the MP3 source whenever there is one: on the user's phone MediaCodec decoded AAC about twice as fast
             // per second of audio as Opus (fewer, cheaper frames) — and decoding is most of an MP3 download's time.
-            DlFormat.MP3 -> first()?.m4aUrl ?: first()?.audioUrl ?: second()?.m4aUrl ?: second()?.audioUrl
+            DlFormat.MP3 -> (first()?.m4aUrl ?: first()?.audioUrl ?: second()?.m4aUrl ?: second()?.audioUrl)?.let { Streams(it) }
         }
         val url = choose({ data }, { full })
-        return if (refused && url != null && !StreamResolver.isServed(url)) choose({ full }, { data }) else url
+        return if (refused && url != null && !StreamResolver.isServed(url.url)) choose({ full }, { data }) else url
     }
 
     /**

@@ -97,6 +97,10 @@ class PlayQueue private constructor(private val app: Application) {
     // The Audio/Video pill; null = follow the "Prefer video when streaming" setting.
     private var videoChoice: Boolean? = null
     private var preferVideo = false
+    // The current track turned out to have no picture: play its sound and show the cover.
+    private var noVideoUrl: String? = null
+    /** What to hand the player: [uri], plus the [picture] to join with it when that is a separate stream. */
+    private class Source(val uri: Uri, val picture: String? = null)
     // A tap in the first moments after launch used to silently no-op because the MediaController future
     // hadn't connected yet. Park the requested action here and replay it the moment the connection lands.
     private var pendingOnConnect: (() -> Unit)? = null
@@ -423,6 +427,7 @@ class PlayQueue private constructor(private val app: Application) {
     fun toggleVideoMode() {
         val item = items.getOrNull(index) ?: return
         videoChoice = !videoFor(item)
+        noVideoUrl = null   // asked again: look again
         _ui.update { it.copy(videoMode = videoNow()) }
         // No prefetch invalidation needed: cached StreamData carries BOTH audio and video URLs, and
         // the re-resolve below is a cache hit — so an audio<->video switch is near-instant.
@@ -538,7 +543,7 @@ class PlayQueue private constructor(private val app: Application) {
         val directUri = localUri(item)
         if (directUri != null) {
             _ui.update { it.copy(loading = false, error = null) }
-            setCurrent(c, item, directUri, resumePositionMs)
+            setCurrent(c, item, Source(directUri), resumePositionMs)
             return
         }
         _ui.update { it.copy(loading = true, error = null) }
@@ -571,8 +576,12 @@ class PlayQueue private constructor(private val app: Application) {
         // different track, in the meantime, a stale setMediaItem here would resurrect playback —
         // and re-post the just-dismissed notification — after teardown.
         if (items.getOrNull(index) !== item) return
-        val streamUrl = if (videoFor(item)) (data.videoUrl ?: data.audioUrl) else data.audioUrl
-        if (streamUrl == null) {
+        if (videoFor(item) && data.videoUrl == null && data.videoOnlyUrl == null) {
+            noVideoUrl = item.url   // before the source is picked: show the cover, not a black box
+            if (videoChoice == true) _ui.update { it.copy(error = "This track has no video") }
+        }
+        val source = sourceFor(data, videoFor(item))
+        if (source == null) {
             // Genuinely no stream in the resolved data — distinct from "controller missing" (below),
             // which used to be collapsed into this same misleading message.
             Log.e("PULSE", "No playable stream for ${item.url}")
@@ -586,14 +595,14 @@ class PlayQueue private constructor(private val app: Application) {
             pendingOnConnect = { startResolved(item, data, resumePositionMs) }
             return
         }
-        setCurrent(c, item, Uri.parse(streamUrl), resumePositionMs)
-        _ui.update { it.copy(loading = false, error = null) }
+        setCurrent(c, item, source, resumePositionMs)
+        _ui.update { it.copy(loading = false, error = if (noVideoUrl == item.url) it.error else null, videoMode = videoNow()) }
     }
 
-    private fun setCurrent(c: MediaController, item: StreamItem, uri: Uri, resumePositionMs: Long) {
+    private fun setCurrent(c: MediaController, item: StreamItem, source: Source, resumePositionMs: Long) {
         val id = "t${++loadSeq}"
         loadedId = id
-        c.setMediaItem(mediaItemFor(item, uri, id))
+        c.setMediaItem(mediaItemFor(item, source, id))
         c.volume = 1f
         c.prepare()
         if (resumePositionMs > 0L) c.seekTo(resumePositionMs)
@@ -624,7 +633,8 @@ class PlayQueue private constructor(private val app: Application) {
     private fun position(): Long =
         controller?.takeIf { isCurrentLoaded() }?.currentPosition?.coerceAtLeast(0L) ?: 0L
 
-    private fun videoFor(item: StreamItem): Boolean = videoChoice ?: (preferVideo && item.url.startsWith("http"))
+    private fun videoFor(item: StreamItem): Boolean =
+        item.url != noVideoUrl && (videoChoice ?: (preferVideo && item.url.startsWith("http")))
     private fun videoNow(): Boolean = items.getOrNull(index)?.let(::videoFor) ?: (videoChoice ?: false)
 
     // ---- the upcoming track ----
@@ -698,24 +708,20 @@ class PlayQueue private constructor(private val app: Application) {
         val token = "q$seq"
         val video = videoFor(item)
         queueJob = scope.launch {
-            val uri: Uri = localUri(item) ?: run {
-                val url = withContext(Dispatchers.IO) {
-                    fun pick() = runCatching { StreamResolver.resolve(item.url) }.getOrNull()
-                        ?.let { if (video) (it.videoUrl ?: it.audioUrl) else it.audioUrl }
+            val source: Source = localUri(item)?.let { Source(it) } ?: withContext(Dispatchers.IO) {
+                    fun pick() = runCatching { StreamResolver.resolve(item.url) }.getOrNull()?.let { sourceFor(it, video) }
                     val first = pick() ?: return@withContext null
-                    if (StreamResolver.isServed(first)) return@withContext first
+                    if (StreamResolver.isServed(first.uri.toString())) return@withContext first
                     // Refused (403): fetch a fresh URL once now, instead of a silent gap + error-retry at the switch.
                     Log.i("PULSE", "queued url refused, re-resolving ${item.title}")
                     StreamResolver.evict(item.url)
                     pick() ?: first
-                } ?: return@launch
-                Uri.parse(url)
-            }
+            } ?: return@launch
             val cc = controller ?: return@launch
             // Anything that moved (skip, new queue, shuffle, close) since this started makes the pick stale.
             if (seq != queueSeq || index != curIndex || orderPos != curPos || cc.mediaItemCount != 1) return@launch
             if (cc.playbackState == Player.STATE_IDLE || cc.playbackState == Player.STATE_ENDED) return@launch
-            cc.addMediaItem(mediaItemFor(item, uri, token))
+            cc.addMediaItem(mediaItemFor(item, source, token))
             queued = Queued(token, pos, wrap)
             Log.i("PULSE", "queued next: pos=$pos ${item.title}")
         }
@@ -742,10 +748,22 @@ class PlayQueue private constructor(private val app: Application) {
         }
     }
 
-    private fun mediaItemFor(item: StreamItem, uri: Uri, mediaId: String): MediaItem =
+    /** Sound only, or picture and sound: one file when YouTube has it, else the two streams to join. Null = nothing playable. */
+    private fun sourceFor(data: StreamData, video: Boolean): Source? = when {
+        video && data.videoUrl != null -> Source(Uri.parse(data.videoUrl))
+        data.audioUrl == null -> null
+        else -> Source(Uri.parse(data.audioUrl), if (video) data.videoOnlyUrl else null)
+    }
+
+    private fun mediaItemFor(item: StreamItem, source: Source, mediaId: String): MediaItem =
         MediaItem.Builder()
-            .setUri(uri)
+            .setUri(source.uri)
             .setMediaId(mediaId)
+            .setRequestMetadata(
+                MediaItem.RequestMetadata.Builder()
+                    .setExtras(source.picture?.let { Bundle().apply { putString(EXTRA_PICTURE_URL, it) } })
+                    .build()
+            )
             .setMediaMetadata(
                 MediaMetadata.Builder()
                     .setTitle(item.title)
