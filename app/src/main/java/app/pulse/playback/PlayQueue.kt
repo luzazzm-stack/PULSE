@@ -761,6 +761,9 @@ class PlayQueue private constructor(private val app: Application) {
             .setMediaId(mediaId)
             .setRequestMetadata(
                 MediaItem.RequestMetadata.Builder()
+                    // Needed for the extras: on its way to the service, Media3 1.2.1 drops request metadata that has
+                    // no media URI or search query (it counts as empty), and the picture was lost with it.
+                    .setMediaUri(source.uri)
                     .setExtras(source.picture?.let { Bundle().apply { putString(EXTRA_PICTURE_URL, it) } })
                     .build()
             )

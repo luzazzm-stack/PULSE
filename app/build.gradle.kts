@@ -19,8 +19,8 @@ android {
         applicationId = "app.pulse"
         minSdk = 21
         targetSdk = 33
-        versionCode = 45
-        versionName = "0.12.7"
+        versionCode = 46
+        versionName = "0.12.8"
         base.archivesName.set("Emma-v$versionName")
         vectorDrawables.useSupportLibrary = true
     }
