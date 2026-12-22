@@ -90,6 +90,17 @@ object OnboardingStore {
     }
 }
 
+/** One-time cleanup of the sign-in WebView data that older versions left on disk. */
+object WebCleanupStore {
+    private val K_DONE = booleanPreferencesKey("web_session_cleared")
+
+    suspend fun done(context: Context): Boolean = context.localDataStore.data.map { it[K_DONE] ?: false }.first()
+
+    suspend fun setDone(context: Context) {
+        context.localDataStore.edit { it[K_DONE] = true }
+    }
+}
+
 /** Whether the pre-Android-10 storage-permission prompt was already shown — asked once ever, not every launch. */
 object StoragePromptStore {
     private val K_ASKED = booleanPreferencesKey("asked_write_storage")

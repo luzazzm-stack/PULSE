@@ -30,6 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import app.pulse.core.clearWebSession
 import app.pulse.ui.theme.Bg0
 import app.pulse.ui.theme.Tx0
 import app.pulse.ui.theme.Tx2
@@ -69,16 +70,20 @@ fun LoginScreen(onConnected: (String) -> Unit, onCancel: () -> Unit) {
                                 (cookies.contains("SAPISID") || cookies.contains("__Secure-3PAPISID"))
                             if (!done[0] && loggedIn && url?.contains("music.youtube.com") == true) {
                                 done[0] = true
-                                CookieManager.getInstance().flush()
+                                view?.stopLoading()
                                 onConnected(cookies!!)
                             }
                         }
                     }
-                    loadUrl("https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmusic.youtube.com%2F")
+                    // Start from an empty jar: cookies left from an earlier sign-in would skip the account choice.
+                    clearWebSession {
+                        loadUrl("https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmusic.youtube.com%2F")
+                    }
                 }
             },
             modifier = Modifier.weight(1f).fillMaxWidth(),
-            onRelease = { it.destroy() },
+            // The cookie string has been handed to onConnected by now (or sign-in was abandoned): drop the jar.
+            onRelease = { it.stopLoading(); it.destroy(); clearWebSession() },
         )
     }
 }

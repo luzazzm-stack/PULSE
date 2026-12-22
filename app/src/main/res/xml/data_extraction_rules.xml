@@ -5,12 +5,14 @@
      device-only flags (see backup_rules.xml) — out of both too. -->
 <data-extraction-rules>
     <cloud-backup>
+        <exclude domain="root" path="app_webview/" />
         <exclude domain="file" path="datastore/pulse_auth.preferences_pb" />
         <exclude domain="file" path="datastore/pulse_local.preferences_pb" />
         <exclude domain="file" path="downloads.json" />
         <exclude domain="external" path="downloads/" />
     </cloud-backup>
     <device-transfer>
+        <exclude domain="root" path="app_webview/" />
         <exclude domain="file" path="datastore/pulse_auth.preferences_pb" />
         <exclude domain="file" path="datastore/pulse_local.preferences_pb" />
         <exclude domain="file" path="downloads.json" />

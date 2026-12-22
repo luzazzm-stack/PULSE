@@ -77,6 +77,9 @@ import app.pulse.core.hasAudioPermission
 import app.pulse.core.FavoritesStore
 import app.pulse.core.PlaylistStore
 import app.pulse.core.StoragePromptStore
+import app.pulse.core.WebCleanupStore
+import app.pulse.core.clearWebSession
+import app.pulse.core.hasWebViewData
 import app.pulse.core.StreamItem
 import app.pulse.core.YtMusic
 import app.pulse.download.DlFormat
@@ -197,6 +200,15 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
         }
         lifecycleOwner.lifecycle.addObserver(obs)
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+
+    // Older versions left the Google session in the sign-in WebView's data after capturing it: clear that once.
+    // The app's own encrypted copy (AuthStore) is separate and stays.
+    LaunchedEffect(Unit) {
+        if (!WebCleanupStore.done(context)) {
+            if (hasWebViewData(context)) clearWebSession()
+            WebCleanupStore.setDone(context)
+        }
     }
 
     // Below Android 10 with no storage permission at all: ask once ever (persisted, device-local) when the first
@@ -611,7 +623,7 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
                     completedDownloads = downloads.count { it.status == DlStatus.Completed },
                     connected = connected,
                     onConnect = startConnect,
-                    onDisconnect = { scope.launch { AuthStore.clear(context); homeVm.load() } },
+                    onDisconnect = { scope.launch { AuthStore.clear(context); clearWebSession(); homeVm.load() } },
                     onBack = { showSettings = false },
                     onSetVideo = { settingsVm.setVideo(it) },
                     onSetWifi = { settingsVm.setWifiOnly(it) },
@@ -640,6 +652,7 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
                     onConnected = { cookies ->
                         scope.launch {
                             AuthStore.save(context, cookies)   // flips AuthStore.connected → HomeViewModel re-fetches
+                            clearWebSession()                  // only the encrypted copy remains
                             showLogin = false
                             Toast.makeText(context, "Connected — your home is personalized now", Toast.LENGTH_SHORT).show()
                         }
