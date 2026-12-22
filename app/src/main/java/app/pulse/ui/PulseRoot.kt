@@ -193,6 +193,7 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
                 DownloadManager.refreshNetwork()
                 DownloadManager.reconcile()
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                DownloadManager.keepAlive()   // in case Android refused the download service at a background start
                     ensureLegacyWrite()
                     DownloadManager.migrateToPublic()
                 }
@@ -450,7 +451,7 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
                         onRetry = { detailAttempt++ },
                         onPlay = { list, i -> playerVm.playList(list, i, detailResult?.title ?: "Emma") },
                         onShuffle = { playerVm.playList(it.shuffled(), 0, detailResult?.title ?: "Emma") },
-                        onDownloadAll = { list, audio -> list.forEach { DownloadManager.enqueue(context, it.url, it.title, it.uploader, it.thumbnailUrl, if (audio) DlFormat.M4A else DlFormat.MP4) } },
+                        onDownloadAll = { list, audio -> DownloadManager.enqueueAll(context, list, if (audio) DlFormat.M4A else DlFormat.MP4) },
                         onDownloadTrack = { t, audio -> DownloadManager.enqueue(context, t.url, t.title, t.uploader, t.thumbnailUrl, if (audio) DlFormat.M4A else DlFormat.MP4); Toast.makeText(context, "Download started", Toast.LENGTH_SHORT).show() },
                         onMore = { detailResult?.tracks?.firstOrNull()?.let { overflowTrack = it; showOverflow = true } },
                     )
@@ -689,8 +690,9 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
                 onDismiss = { showPicker = false; pickerTarget = null },
                 onPick = { fmt ->
                     pickerTarget?.let { c ->
-                        if (c.url.startsWith("content://")) {
-                            // A device-library track — it's already stored locally; there's nothing to download.
+                        if (!c.url.startsWith("http")) {
+                            // A device-library track or a finished download (a content:// uri, or a path below
+                            // Android 10) — it's already stored locally; there's nothing to download.
                             Toast.makeText(context, "This song is already on your device", Toast.LENGTH_SHORT).show()
                         } else {
                             DownloadManager.enqueue(context, c.url, c.title, c.uploader, c.thumbnailUrl, fmt)

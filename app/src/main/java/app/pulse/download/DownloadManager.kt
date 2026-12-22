@@ -1,6 +1,7 @@
 package app.pulse.download
 
 import android.content.Context
+import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -8,17 +9,22 @@ import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
 import android.util.Log
+import androidx.core.content.ContextCompat
 import app.pulse.core.AppSettings
 import app.pulse.core.Extractor
 import app.pulse.core.NewPipeDownloader
 import app.pulse.core.SettingsStore
+import app.pulse.core.StreamData
+import app.pulse.core.StreamItem
 import app.pulse.core.StreamResolver
+import app.pulse.core.writeTextAtomically
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -58,6 +64,8 @@ object DownloadManager {
     private const val CHUNK_BYTES = 1L shl 20   // 1 MiB per ranged request
     private const val WORKERS = 4               // parallel connections per file
     private const val CHUNK_ATTEMPTS = 3
+    // How long a failed transfer waits for Android to report the network gone before it counts as a failure.
+    private const val NETWORK_REPORT_MS = 3_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     // HTTP/1.1 on purpose: googlevideo throttles each connection to about playback speed, so the ranged
@@ -75,10 +83,12 @@ object DownloadManager {
     private val activeFetches = MutableStateFlow(0)
     private val turnstile = Mutex()
     // Live settings: the simultaneous-download cap, the Wi-Fi-only switch and the download folder picked in Settings.
-    private lateinit var settings: StateFlow<AppSettings>
+    // Null until DataStore's first read: nothing may start on a guess of what the Wi-Fi-only switch says.
+    private lateinit var settings: StateFlow<AppSettings?>
     // Whether the phone is on Wi-Fi (or Ethernet) right now — "Download over Wi-Fi only" holds queued downloads until it is.
     private val _onWifi = MutableStateFlow(true)
     val onWifi: StateFlow<Boolean> = _onWifi.asStateFlow()
+    private val online = MutableStateFlow(true)   // any network at all
     @Volatile private var connectivity: ConnectivityManager? = null
     // Serializes the maintenance passes (migrate / reconcile / sweep), which rewrite records outside any download.
     private val maintenanceMutex = Mutex()
@@ -115,7 +125,7 @@ object DownloadManager {
             storeFile.renameTo(quarantine)
         }
         _items.value = restored.getOrDefault(emptyList())
-        settings = SettingsStore.flow(appContext).stateIn(scope, SharingStarted.Eagerly, AppSettings())
+        settings = SettingsStore.flow(appContext).stateIn(scope, SharingStarted.Eagerly, null)
         watchNetwork(appContext)
         loaded = true
         scope.launch {
@@ -131,23 +141,45 @@ object DownloadManager {
         }
         // Downloads still waiting when the process died (e.g. held for Wi-Fi) pick up again; ones that were mid-download
         // stay Failed for a manual retry, so a download that brings the app down can't loop on every launch.
-        _items.value.filter { it.status == DlStatus.Queued }.forEach { startJob(appContext, it) }
+        startJobs(appContext, _items.value.filter { it.status == DlStatus.Queued })
     }
 
-    fun enqueue(context: Context, url: String, title: String, uploader: String, thumbnailUrl: String?, format: DlFormat) {
-        val id = (Uri.parse(url).getQueryParameter("v") ?: url.hashCode().toString()) + "_" + format.ext
-        val existing = _items.value.firstOrNull { it.id == id }
-        if (existing != null && existing.status != DlStatus.Failed) return
-        existing?.artPath?.let { runCatching { File(it).delete() } }   // a retry replaces the failed record and its cover
-        startJob(context.applicationContext, DownloadItem(id, url, title, uploader, thumbnailUrl, format, DlStatus.Queued))
+    fun enqueue(context: Context, url: String, title: String, uploader: String, thumbnailUrl: String?, format: DlFormat) =
+        enqueueAll(context, listOf(StreamItem(url, title, uploader, 0, thumbnailUrl)), format)
+
+    /** Queues each streamed track not already downloaded or on its way: one list update and one write for them all. */
+    fun enqueueAll(context: Context, tracks: List<StreamItem>, format: DlFormat) {
+        val known = _items.value.associateBy { it.id }
+        val fresh = LinkedHashMap<String, DownloadItem>()
+        for (t in tracks) {
+            // Anything else is already a file on this device (a download, or a library track) — nothing to fetch.
+            if (!t.url.startsWith("http")) continue
+            val id = (Uri.parse(t.url).getQueryParameter("v") ?: t.url.hashCode().toString()) + "_" + format.ext
+            val existing = known[id]
+            if (existing != null && existing.status != DlStatus.Failed) continue
+            fresh[id] = DownloadItem(id, t.url, t.title, t.uploader, t.thumbnailUrl, format, DlStatus.Queued)
+        }
+        val staleCovers = fresh.keys.mapNotNull { known[it]?.artPath }   // a retry replaces the failed record and its cover
+        startJobs(context.applicationContext, fresh.values.toList())
+        scope.launch { staleCovers.forEach { File(it).delete() } }
     }
 
-    /** Starts the one live attempt for [rec] (new, a retry, or resumed after a restart); it waits as Queued for a slot. */
-    private fun startJob(app: Context, rec: DownloadItem) {
+    /** Starts the one live attempt for each record (new, a retry, or resumed after a restart); they wait as Queued for a slot. */
+    private fun startJobs(app: Context, recs: List<DownloadItem>) {
+        if (recs.isEmpty()) return
+        val tokens = recs.map { rec -> Any().also { live[rec.id] = it } }   // from here on, only this attempt may write the record
+        val byId = recs.associateBy { it.id }
+        _items.update { list ->
+            val listed = list.mapTo(HashSet()) { it.id }
+            list.map { byId[it.id] ?: it } + recs.filterNot { it.id in listed }
+        }
+        persistAsync()
+        recs.forEachIndexed { i, rec -> launchJob(app, rec, tokens[i]) }
+        keepAlive(app)
+    }
+
+    private fun launchJob(app: Context, rec: DownloadItem, token: Any) {
         val id = rec.id
-        val token = Any()
-        live[id] = token   // from here on, only this attempt may write the record
-        upsert(rec, persist = true, token = token)
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 runCatching { download(app, rec, token) }.onFailure { e ->
@@ -163,13 +195,26 @@ object DownloadManager {
         job.start()
     }
 
+    /**
+     * Downloads run under [DownloadService]; without it Android freezes or kills them once the app leaves the screen.
+     * Android 12+ refuses to start it from the background, so the UI calls this again on every resume.
+     */
+    fun keepAlive(context: Context = appContext) {
+        if (_items.value.none { it.status == DlStatus.Queued || it.status == DlStatus.Downloading }) return
+        runCatching { ContextCompat.startForegroundService(context, Intent(context, DownloadService::class.java)) }
+            .onFailure { e -> Log.w("PULSE/DL", "couldn't start the download service", e) }
+    }
+
+    /** True while "Download over Wi-Fi only" is what holds the queue. */
+    val waitingForWifi: Boolean get() = settings.value?.wifiOnly == true && !_onWifi.value
+
     fun remove(item: DownloadItem) {
         live.remove(item.id)               // any attempt still running may no longer write this record
         jobs.remove(item.id)?.cancel()     // stop wasting network/CPU on a download the user removed
         // The UI's copy can predate the latest write (e.g. the Completed filePath) — delete what the record holds now.
         val current = _items.value.firstOrNull { it.id == item.id } ?: item
         _items.update { list -> list.filterNot { it.id == item.id } }
-        persist()
+        persistAsync()
         scope.launch {   // a MediaStore delete is IPC — keep it off the main thread
             current.filePath?.let { PublicStore.delete(appContext, it) }
             current.artPath?.let { File(it).delete() }   // the side-car cover goes with the media
@@ -257,16 +302,26 @@ object DownloadManager {
 
         val isMp3 = start.format == DlFormat.MP3
         val source = File(dir, if (isMp3) "$stem.src.tmp" else "$stem.${start.format.ext}.part")
-        val fetched = withFetchSlot {
-            upsert(start.copy(status = DlStatus.Downloading, progress = 0f), persist = true, token = token)
-            val streamUrl = resolveStream(start) ?: return@withFetchSlot false
-            // MP3: the download fills the first half of the bar, the transcode the second.
-            val share = if (isMp3) 0.5f else 1f
-            runCatching { fetchMedia(streamUrl, source) { p -> report(p * share) } }
-                .getOrElse { e -> source.delete(); throw e }
-                .also { ok -> if (!ok) source.delete() }
+        // MP3: the download fills the first half of the bar, the transcode the second.
+        val share = if (isMp3) 0.5f else 1f
+        var fetched: Boolean?
+        while (true) {
+            fetched = withFetchSlot {
+                upsert(start.copy(status = DlStatus.Downloading, progress = 0f), persist = true, token = token)
+                var ok: Boolean? = null
+                try {
+                    ok = whileNetworkAllowed { fetchSource(start, source) { p -> report(p * share) } }
+                } finally {
+                    if (ok != true) source.delete()
+                }
+                ok
+            }
+            if (fetched != null) break
+            // The connection (or Wi-Fi) went away: back in line, to start over when it returns.
+            StreamResolver.evict(start.url)   // stream URLs are tied to the network they were issued on
+            if (!upsert(start.copy(status = DlStatus.Queued), persist = true, token = token)) return
         }
-        if (!fetched) { fail(start, token); return }
+        if (fetched != true) { fail(start, token); return }
         val artPath = fetchArt(dir, stem, start)
 
         if (!isMp3) {
@@ -304,32 +359,81 @@ object DownloadManager {
         }
     }
 
+    /** Fetches [start]'s stream into [into]; false when it couldn't be had. */
+    private suspend fun fetchSource(start: DownloadItem, into: File, onProgress: (Float) -> Unit): Boolean = try {
+        val url = resolveStream(start)
+        when {
+            url == null -> false
+            fetchMedia(url, into, onProgress) -> true
+            else -> {
+                // YouTube refuses some stream URLs outright (403), and a fresh one usually works: try once more.
+                Log.i("PULSE/DL", "stream refused for ${start.id} — resolving again")
+                StreamResolver.evict(start.url)
+                val fresh = resolveStream(start, refused = true)
+                fresh != null && fetchMedia(fresh, into, onProgress)
+            }
+        }
+    } catch (e: IOException) {
+        Log.w("PULSE/DL", "fetch failed for ${start.id}", e)
+        false
+    }
+
     /**
      * The stream URL for [start]'s format, or null. Each format gets the container its name promises: the playback
      * pick (audioUrl) is usually WebM/Opus, which other players reject as .m4a or .mp4 — so M4A insists on
-     * AAC-in-MP4, and MP4 without muxed video falls back to that audio-only MP4, never to WebM.
+     * AAC-in-MP4, and MP4 without muxed video falls back to that audio-only MP4, never to WebM. After a [refused]
+     * URL the fast path's new one is only used if it is actually served; otherwise NewPipe's is.
      */
-    private fun resolveStream(start: DownloadItem): String? {
+    private fun resolveStream(start: DownloadItem, refused: Boolean = false): String? {
         val t0 = System.nanoTime()
         val data = runCatching { StreamResolver.resolve(start.url) }.getOrNull()
         Log.i("PULSE/DL", "resolved ${start.id} in ${(System.nanoTime() - t0) / 1_000_000} ms")
         // The fast iOS answer can lack a format that NewPipe's full extraction lists — only then pay for one.
         val full by lazy { runCatching { Extractor.streamInfo(start.url) }.getOrNull() }
-        return when (start.format) {
-            DlFormat.MP4 -> data?.videoUrl ?: full?.videoUrl ?: data?.m4aUrl ?: full?.m4aUrl
-            DlFormat.M4A -> data?.m4aUrl ?: full?.m4aUrl
+        fun choose(first: () -> StreamData?, second: () -> StreamData?): String? = when (start.format) {
+            DlFormat.MP4 -> first()?.videoUrl ?: second()?.videoUrl ?: first()?.m4aUrl ?: second()?.m4aUrl
+            DlFormat.M4A -> first()?.m4aUrl ?: second()?.m4aUrl
             // AAC is the MP3 source whenever there is one: on the user's phone MediaCodec decoded AAC about twice as fast
             // per second of audio as Opus (fewer, cheaper frames) — and decoding is most of an MP3 download's time.
-            DlFormat.MP3 -> data?.m4aUrl ?: data?.audioUrl
+            DlFormat.MP3 -> first()?.m4aUrl ?: first()?.audioUrl ?: second()?.m4aUrl ?: second()?.audioUrl
+        }
+        val url = choose({ data }, { full })
+        return if (refused && url != null && !StreamResolver.isServed(url)) choose({ full }, { data }) else url
+    }
+
+    /**
+     * Runs [block] only for as long as the network may be used for downloads. Null when it stopped being so: the
+     * block was cancelled, or had failed just before Android reported the loss.
+     */
+    private suspend fun whileNetworkAllowed(block: suspend () -> Boolean): Boolean? = coroutineScope {
+        val work = async {
+            val ok = block()
+            if (!ok) delay(NETWORK_REPORT_MS)
+            ok
+        }
+        val watch = launch {
+            combine(settings, onWifi, online) { s, wifi, up -> networkAllowed(s, wifi, up) }.first { !it }
+            work.cancel()
+        }
+        try {
+            work.await()
+        } catch (e: CancellationException) {
+            ensureActive()   // a removed download stays cancelled; only the watcher's cancel means "no network"
+            null
+        } finally {
+            watch.cancel()
         }
     }
+
+    private fun networkAllowed(s: AppSettings?, wifi: Boolean, up: Boolean) = s != null && up && (!s.wifiOnly || wifi)
 
     /** Runs [block] holding one of the user's simultaneous-download slots, waiting (still shown Queued) for one to free up. */
     private suspend fun <T> withFetchSlot(block: suspend () -> T): T {
         turnstile.withLock {
-            // Wakes when a slot frees up, the limit is raised, or Wi-Fi arrives / the Wi-Fi-only switch is turned off.
-            combine(activeFetches, settings, onWifi) { active, s, wifi ->
-                active < s.maxConcurrent.coerceAtLeast(1) && (!s.wifiOnly || wifi)
+            // Wakes when a slot frees up, the limit is raised, the settings have loaded, or a usable network arrives
+            // (for "Wi-Fi only": Wi-Fi, or the switch being turned off).
+            combine(activeFetches, settings, onWifi, online) { active, s, wifi, up ->
+                networkAllowed(s, wifi, up) && active < s!!.maxConcurrent.coerceAtLeast(1)
             }.first { it }
             activeFetches.update { it + 1 }
         }
@@ -401,21 +505,25 @@ object DownloadManager {
         val chunkCount = (total + CHUNK_BYTES - 1) / CHUNK_BYTES
         val next = AtomicLong(0)
         val progress = Progress(total, onProgress)
-        RandomAccessFile(file, "rw").use { raf ->
-            raf.setLength(total)   // a retry reuses the name — never inherit a previous attempt's tail
-            val channel = raf.channel
-            coroutineScope {
-                repeat(minOf(WORKERS.toLong(), chunkCount).toInt()) {
-                    launch {
-                        while (true) {
-                            val i = next.getAndIncrement()
-                            if (i >= chunkCount) break
-                            val from = i * CHUNK_BYTES
-                            fetchChunk(url, from, minOf(from + CHUNK_BYTES, total) - 1, channel, progress)
+        try {
+            RandomAccessFile(file, "rw").use { raf ->
+                raf.setLength(total)   // a retry reuses the name — never inherit a previous attempt's tail
+                val channel = raf.channel
+                coroutineScope {
+                    repeat(minOf(WORKERS.toLong(), chunkCount).toInt()) {
+                        launch {
+                            while (true) {
+                                val i = next.getAndIncrement()
+                                if (i >= chunkCount) break
+                                val from = i * CHUNK_BYTES
+                                fetchChunk(url, from, minOf(from + CHUNK_BYTES, total) - 1, channel, progress)
+                            }
                         }
                     }
                 }
             }
+        } catch (e: Refused) {
+            return false
         }
         Log.i("PULSE/DL", "fetched ${total / 1024} KiB in $chunkCount chunks: ${(System.nanoTime() - startNs) / 1_000_000} ms")
         return true
@@ -432,10 +540,11 @@ object DownloadManager {
     private suspend fun fetchChunk(url: String, from: Long, to: Long, channel: FileChannel, progress: Progress) {
         var attempt = 0
         while (true) {
+            currentCoroutineContext().ensureActive()
             var written = 0L
             try {
                 client.newCall(ranged(url, from, to)).execute().use { resp ->
-                    if (resp.code != 206) throw IOException("HTTP ${resp.code} for bytes $from-$to")
+                    if (resp.code != 206) throw Refused("HTTP ${resp.code} for bytes $from-$to")
                     val input = (resp.body ?: throw IOException("empty body for bytes $from-$to")).byteStream()
                     val buf = ByteArray(64 * 1024)
                     var pos = from
@@ -458,6 +567,9 @@ object DownloadManager {
             }
         }
     }
+
+    /** The server answered, but not with the bytes: a dead or blocked URL rather than a dead network. */
+    private class Refused(message: String) : IOException(message)
 
     private fun ranged(url: String, from: Long, to: Long) = okhttp3.Request.Builder().url(url)
         .header("User-Agent", NewPipeDownloader.USER_AGENT)
@@ -514,8 +626,11 @@ object DownloadManager {
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-                    override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) { _onWifi.value = isWifi(caps) }
-                    override fun onLost(network: Network) { _onWifi.value = false }
+                    override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                        _onWifi.value = isWifi(caps)
+                        online.value = true
+                    }
+                    override fun onLost(network: Network) { _onWifi.value = false; online.value = false }
                 })
             } else {
                 val request = NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build()
@@ -535,7 +650,12 @@ object DownloadManager {
         runCatching { isOnWifi(cm) }
             .onSuccess { _onWifi.value = it }
             .onFailure { e -> Log.w("PULSE/DL", "network check failed", e) }
+        runCatching { isConnected(cm) }.onSuccess { online.value = it }
     }
+
+    @Suppress("DEPRECATION")   // activeNetworkInfo: the only read below Android 6
+    private fun isConnected(cm: ConnectivityManager): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) cm.activeNetwork != null else cm.activeNetworkInfo?.isConnected == true
 
     private fun isWifi(caps: NetworkCapabilities) =
         caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
@@ -551,7 +671,7 @@ object DownloadManager {
         }
 
     /** Publishes [local] to wherever Settings says downloads go, named after [item]'s title. */
-    private fun publish(context: Context, local: File, item: DownloadItem, s: AppSettings = settings.value, ext: String = item.format.ext): String? =
+    private fun publish(context: Context, local: File, item: DownloadItem, s: AppSettings = settings.value ?: AppSettings(), ext: String = item.format.ext): String? =
         PublicStore.publish(
             context, local, PublicStore.fileName(item.title, ext),
             s.downloadTreeUri, s.downloadRelPath ?: PublicStore.DEFAULT_REL_PATH,
@@ -608,17 +728,17 @@ object DownloadManager {
         return written
     }
 
+    /** For main-thread callers: serialising a long list and writing it must not stall the UI. */
+    private fun persistAsync() {
+        scope.launch { persist() }
+    }
+
     @Synchronized
     private fun persist() {
         val arr = JSONArray()
         _items.value.forEach { arr.put(it.toJson()) }
-        // Write-then-rename: a failed or interrupted write (disk full, process killed) leaves the previous file whole
-        // instead of a truncated one that loses every record. rename(2) replaces the old file in one step.
-        runCatching {
-            val tmp = File(storeFile.parentFile, storeFile.name + ".tmp")
-            tmp.writeText(arr.toString())
-            check(tmp.renameTo(storeFile)) { "rename failed" }
-        }.onFailure { e -> android.util.Log.e("PULSE/DL", "persist failed", e) }
+        runCatching { storeFile.writeTextAtomically(arr.toString()) }
+            .onFailure { e -> Log.e("PULSE/DL", "persist failed", e) }
     }
 
     private fun load(): List<DownloadItem> {
