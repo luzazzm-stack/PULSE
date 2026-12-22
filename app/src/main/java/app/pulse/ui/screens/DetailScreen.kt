@@ -85,8 +85,10 @@ fun DetailScreen(
     onDownloadAll: (List<StreamItem>, Boolean) -> Unit,
     onDownloadTrack: (StreamItem, Boolean) -> Unit,
     onMore: () -> Unit,
+    audioByDefault: Boolean,
 ) {
-    var audioOnly by remember { mutableStateOf(false) }
+    // Starts from the "Audio-only downloads" setting; the MP4/M4A pill overrides it for this page.
+    var audioOnly by remember(audioByDefault) { mutableStateOf(audioByDefault) }
     // Root tap consumer: the loading/error panes and header dead zones would otherwise let taps
     // fall through to the layer behind (tab/category content during the AnimatedContent window).
     Box(Modifier.fillMaxSize().background(Bg0).pointerInput(Unit) { detectTapGestures { } }) {

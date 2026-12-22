@@ -193,8 +193,8 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
                 // a storage grant made in system Settings — or complete a READ grant to WRITE, which needs no dialog.
                 DownloadManager.refreshNetwork()
                 DownloadManager.reconcile()
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
                 DownloadManager.keepAlive()   // in case Android refused the download service at a background start
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
                     ensureLegacyWrite()
                     DownloadManager.migrateToPublic()
                 }
@@ -396,11 +396,14 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
     }
 
     LaunchedEffect(showLyrics, curUrl) {
+        // Cleared before anything else: downloaded and on-device tracks have no video id to fetch for, and a
+        // fetch cancelled by a track change never gets to clear its own spinner.
+        lyricsText = null
+        lyricsLoading = false
         if (showLyrics && curUrl != null) {
             val vid = android.net.Uri.parse(curUrl).getQueryParameter("v")
             if (vid != null) {
                 lyricsLoading = true
-                lyricsText = null
                 lyricsText = withContext(Dispatchers.IO) { runCatching { YtMusic.lyrics(vid) }.getOrNull() }
                 lyricsLoading = false
             }
@@ -459,6 +462,7 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
                         onDownloadAll = { list, audio -> DownloadManager.enqueueAll(context, list, if (audio) DlFormat.M4A else DlFormat.MP4) },
                         onDownloadTrack = { t, audio -> DownloadManager.enqueue(context, t.url, t.title, t.uploader, t.thumbnailUrl, if (audio) DlFormat.M4A else DlFormat.MP4); Toast.makeText(context, "Download started", Toast.LENGTH_SHORT).show() },
                         onMore = { detailResult?.tracks?.firstOrNull()?.let { overflowTrack = it; showOverflow = true } },
+                        audioByDefault = !settings.defaultVideo,
                     )
                 } else if (layer == CATEGORY_LAYER) {
                     // Below DetailScreen (a category card can open one on top), above the tab content.
@@ -479,12 +483,12 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
                     onRetry = { homeVm.load() },
                     onSettings = { showSettings = true },
                     onOpenDownloads = { tab = PulseTab.Downloads },
+                    sessionExpired = sessionExpired,
+                    onReconnect = startConnect,
                 )
                 PulseTab.Search -> SearchScreen(
                     searchState, curUrl, playerUi.isPlaying,
                     onQuery = searchVm::setQuery, onSearch = searchVm::search,
-                    sessionExpired = sessionExpired,
-                    onReconnect = startConnect,
                     onSearchFor = { q -> searchVm.searchFor(q) }, onClearRecents = searchVm::clearRecents,
                     onClearQuery = searchVm::clearQuery, onPlay = play,
                     onTab = searchVm::setTab,
@@ -493,6 +497,7 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
                     onOpenCategory = { categoryTarget = it },
                     onDownload = { t -> DownloadManager.enqueue(context, t.url, t.title, t.uploader, t.thumbnailUrl, if (settings.defaultVideo) DlFormat.MP4 else DlFormat.M4A); Toast.makeText(context, "Download started", Toast.LENGTH_SHORT).show() },
                     onMore = { t -> overflowTrack = t; showOverflow = true },
+                    onOpenPage = { detailBrowseId = it },
                 )
                 PulseTab.Library -> LibraryScreen(
                     downloads, playlists,
@@ -504,7 +509,6 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
                     onPlayPlaylist = { list -> play(list, 0) },
                     onOpenDownloads = { tab = PulseTab.Downloads },
                     connected = connected,
-                    onOpenPage = { detailBrowseId = it },
                     onOpenLiked = { if (connected) detailBrowseId = YtMusic.LIKED_BROWSE_ID else startConnect() },
                 )
                 PulseTab.Downloads -> DownloadsScreen(
@@ -631,11 +635,11 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
                     s = settings,
                     completedDownloads = downloads.count { it.status == DlStatus.Completed },
                     connected = connected,
+                    sessionExpired = sessionExpired,
                     onConnect = startConnect,
                     onDisconnect = { scope.launch { AuthStore.clear(context); clearWebSession(); homeVm.load() } },
                     onBack = { showSettings = false },
                     onSetVideo = { settingsVm.setVideo(it) },
-                    sessionExpired = sessionExpired,
                     onSetWifi = { settingsVm.setWifiOnly(it) },
                     onSetPreferVideo = { settingsVm.setPreferVideo(it) },
                     onSetMax = { settingsVm.setMaxConcurrent(it) },
@@ -663,11 +667,11 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
                         scope.launch {
                             AuthStore.save(context, cookies)   // flips AuthStore.connected → HomeViewModel re-fetches
                             clearWebSession()                  // only the encrypted copy remains
+                            homeVm.load()                      // signing in again doesn't flip `connected`, so ask
                             showLogin = false
                             Toast.makeText(context, "Connected — your home is personalized now", Toast.LENGTH_SHORT).show()
                         }
                     },
-                            homeVm.load()                      // signing in again doesn't flip `connected`, so ask
                     onCancel = { showLogin = false },
                 )
             }
