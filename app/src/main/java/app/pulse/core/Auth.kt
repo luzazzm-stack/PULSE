@@ -41,6 +41,16 @@ object AuthStore {
     val connectedFlow = _connected.asStateFlow()
     val connected: Boolean get() = !cookies.isNullOrBlank()
 
+    // YouTube stopped accepting the cookie. It is kept (only the user disconnects); the UI asks them to sign in again.
+    private val _expired = MutableStateFlow(false)
+    val expiredFlow = _expired.asStateFlow()
+    val expired: Boolean get() = _expired.value
+
+    /** What the latest signed request said about the session. */
+    fun reportSession(valid: Boolean) {
+        if (connected) _expired.value = !valid
+    }
+
     suspend fun load(context: Context) {
         val stored = context.authDataStore.data.map { it[COOKIES_KEY] }.first()
         cookies = when {
@@ -58,6 +68,7 @@ object AuthStore {
 
     suspend fun save(context: Context, c: String) {
         cookies = c
+        _expired.value = false
         // Only persist if we could encrypt it — never write the full-account cookie to disk in cleartext. If the
         // Keystore is unavailable the session stays in memory for this run (a fresh login is needed next launch).
         encrypt(c)?.let { enc -> context.authDataStore.edit { it[COOKIES_KEY] = enc } }
@@ -66,6 +77,7 @@ object AuthStore {
 
     suspend fun clear(context: Context) {
         cookies = null
+        _expired.value = false
         context.authDataStore.edit { it.remove(COOKIES_KEY) }
         _connected.value = false
     }

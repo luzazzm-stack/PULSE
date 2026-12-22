@@ -49,12 +49,15 @@ object YtMusic {
 
     fun home(): List<HomeShelf> {
         // Personalized home when signed in; anonymous otherwise.
-        val auth = AuthStore.connected
+        var auth = AuthStore.connected
         val hadVisitorData = visitorData != null
         var root = fetch("FEmusic_home", auth)
         // One short-backoff retry on hard failure: YouTube's transient rate-limit/captcha pages are HTML
         // (post() returns null for those) and usually clear within a moment.
         if (root == null) { Thread.sleep(750); root = fetch("FEmusic_home", auth) }
+        // The session was rejected: show the ordinary signed-out home (the UI asks the user to sign in again)
+        // rather than whatever came back, or nothing but the two generic fallback feeds below.
+        if (auth && AuthStore.expired) { auth = false; root = fetch("FEmusic_home", auth = false) ?: root }
         val shelves = ArrayList<HomeShelf>()
         collectShelves(root, shelves)
         // Cold start: the very FIRST anonymous browse carries no visitor id, and YouTube often answers it
@@ -153,9 +156,6 @@ object YtMusic {
         return tracks.distinctBy { it.url }
     }
 
-    /** Type-ahead suggestions for the search box via music/get_search_suggestions (anonymous — the
-     *  query rides in the JSON body like search()). NEVER throws: suggestions are decoration, not
-     *  content, so any failure (offline, rate-limit HTML, shape change) just yields an empty list. */
     /** Album or artist search: rows that open a page (see [browse]), not tracks to play. Throws when unreachable. */
     fun searchPages(query: String, artists: Boolean): List<HomeCard> {
         val body = JSONObject().apply {
@@ -188,6 +188,9 @@ object YtMusic {
         }
     }
 
+    /** Type-ahead suggestions for the search box via music/get_search_suggestions (anonymous — the
+     *  query rides in the JSON body like search()). NEVER throws: suggestions are decoration, not
+     *  content, so any failure (offline, rate-limit HTML, shape change) just yields an empty list. */
     fun searchSuggestions(query: String): List<String> {
         if (query.isBlank()) return emptyList()
         val body = JSONObject().apply {
@@ -349,6 +352,8 @@ object YtMusic {
         // runCatching shows its error path rather than a hollow "Playlist" page with zero tracks.
         val auth = signBrowse(browseId)
         val root = fetch(browseId, auth = auth)
+            // A rejected session must not take public playlists down with it.
+            ?: (if (auth && AuthStore.expired) fetch(browseId, auth = false) else null)
             ?: throw IOException("browse $browseId unreachable — network error or rate-limited")
         val tracks = ArrayList<StreamItem>()
         collectTracks(root, tracks)
@@ -471,7 +476,9 @@ object YtMusic {
      *  home() shelf walker, so shelves of playlists/albums/tracks land in the HomeShelf/HomeCard models.
      *  Hard failure THROWS (matching browse()) so the category screen can show its error + Retry. */
     fun categoryPage(browseId: String, params: String?): List<HomeShelf> {
-        val root = fetch(browseId, auth = signBrowse(browseId), params = params)
+        val auth = signBrowse(browseId)
+        val root = fetch(browseId, auth = auth, params = params)
+            ?: (if (auth && AuthStore.expired) fetch(browseId, auth = false, params = params) else null)
             ?: throw IOException("category $browseId unreachable — network error or rate-limited")
         val shelves = ArrayList<HomeShelf>()
         collectShelves(root, shelves)
@@ -512,6 +519,7 @@ object YtMusic {
         vd?.let { builder.header("X-Goog-Visitor-Id", it) }
         // Cookie + SAPISIDHASH — the same auth the music.youtube.com web app sends. (OAuth Bearer
         // tokens stopped working for YT Music endpoints in Nov 2024.)
+        val signed = auth && AuthStore.cookies != null
         if (auth) AuthStore.cookies?.let { c ->
             builder.header("Cookie", c)
             AuthStore.sapisidHash()?.let { builder.header("Authorization", it) }
@@ -523,6 +531,13 @@ object YtMusic {
                 val json = runCatching { JSONObject(text) }.getOrNull() ?: return null   // HTML error page
                 // Even error responses can carry a fresh visitor id — always harvest it.
                 json.o("responseContext")?.s("visitorData")?.let { visitorData = it }
+                // Signed requests show whether the session still works: actions get a 401, pages get a 200 that
+                // says "not logged in". (A 403 only counts for the user's own home, which is never off limits.)
+                if (signed) when {
+                    resp.code == 401 || (resp.code == 403 && body.optString("browseId") == "FEmusic_home") ->
+                        AuthStore.reportSession(valid = false)
+                    resp.isSuccessful && endpoint == "browse" -> answeredSignedIn(json)?.let { AuthStore.reportSession(it) }
+                }
                 if (resp.isSuccessful) json else null
             }
         } catch (e: IOException) {

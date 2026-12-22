@@ -143,6 +143,7 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
     val downloads by DownloadManager.items.collectAsStateWithLifecycle()
     val settings by settingsVm.state.collectAsStateWithLifecycle()
     val connected by AuthStore.connectedFlow.collectAsStateWithLifecycle()
+    val sessionExpired by AuthStore.expiredFlow.collectAsStateWithLifecycle()
     val playlists by PlaylistStore.playlists.collectAsStateWithLifecycle()
     val likedSet by FavoritesStore.liked.collectAsStateWithLifecycle()
     val localTracks by localVm.tracks.collectAsStateWithLifecycle()
@@ -354,6 +355,10 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
         }
     }
 
+    LaunchedEffect(sessionExpired) {
+        if (sessionExpired) Toast.makeText(context, "YouTube signed you out — sign in again in Settings", Toast.LENGTH_LONG).show()
+    }
+
     LaunchedEffect(playerUi.error) {
         if (playerUi.error != null) Toast.makeText(context, playerUi.error, Toast.LENGTH_SHORT).show()
     }
@@ -478,6 +483,8 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
                 PulseTab.Search -> SearchScreen(
                     searchState, curUrl, playerUi.isPlaying,
                     onQuery = searchVm::setQuery, onSearch = searchVm::search,
+                    sessionExpired = sessionExpired,
+                    onReconnect = startConnect,
                     onSearchFor = { q -> searchVm.searchFor(q) }, onClearRecents = searchVm::clearRecents,
                     onClearQuery = searchVm::clearQuery, onPlay = play,
                     onTab = searchVm::setTab,
@@ -628,6 +635,7 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
                     onDisconnect = { scope.launch { AuthStore.clear(context); clearWebSession(); homeVm.load() } },
                     onBack = { showSettings = false },
                     onSetVideo = { settingsVm.setVideo(it) },
+                    sessionExpired = sessionExpired,
                     onSetWifi = { settingsVm.setWifiOnly(it) },
                     onSetPreferVideo = { settingsVm.setPreferVideo(it) },
                     onSetMax = { settingsVm.setMaxConcurrent(it) },
@@ -659,6 +667,7 @@ fun PulseRoot(homeVm: HomeViewModel, searchVm: SearchViewModel, playerVm: Player
                             Toast.makeText(context, "Connected — your home is personalized now", Toast.LENGTH_SHORT).show()
                         }
                     },
+                            homeVm.load()                      // signing in again doesn't flip `connected`, so ask
                     onCancel = { showLogin = false },
                 )
             }

@@ -83,6 +83,8 @@ fun HomeScreen(
     onRetry: () -> Unit,
     onSettings: () -> Unit,
     onOpenDownloads: () -> Unit,
+    sessionExpired: Boolean,
+    onReconnect: () -> Unit,
 ) {
     var selectedChip by remember { mutableStateOf(0) }
     val greeting = remember {
@@ -143,6 +145,9 @@ fun HomeScreen(
                                     // A refresh can fail while stale shelves are still on screen (e.g. the post-login reload
                                     // hit a rate limit) — keep the content visible and offer retry in a slim banner instead
                                     // of blanking the whole home.
+                                    if (sessionExpired) item(key = "signin_banner") {
+                                        ErrorBanner("YouTube signed you out. Sign in again for your own home and likes.", onReconnect, "Sign in")
+                                    }
                                     state.error?.let { err -> item(key = "error_banner") { ErrorBanner(err, onRetry) } }
                                     if (quick.isNotEmpty()) item(key = "quickpicks") { QuickPicks(quick, currentUrl, onPlay, onOpenDetail, onBrowse) }
                                     itemsIndexed(state.shelves, key = { i, _ -> "shelf_$i" }) { _, shelf -> Shelf(shelf, currentUrl, onPlay, onBrowse, onOpenDetail) }
@@ -182,7 +187,7 @@ private fun remember_quick(shelves: List<HomeShelf>): List<HomeCard> =
 
 /** Slim non-blocking failure notice shown ABOVE still-visible (stale) shelves after a failed refresh. */
 @Composable
-private fun ErrorBanner(message: String, onRetry: () -> Unit) {
+private fun ErrorBanner(message: String, onAction: () -> Unit, action: String = "Retry") {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
             .clip(RoundedCornerShape(8.dp)).background(Bg3).padding(horizontal = 12.dp, vertical = 10.dp),
@@ -190,7 +195,7 @@ private fun ErrorBanner(message: String, onRetry: () -> Unit) {
     ) {
         Text(message, color = Tx2, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         Spacer(Modifier.width(12.dp))
-        Text("Retry", color = OnRed, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clip(RoundedCornerShape(99.dp)).background(Red).clickable { onRetry() }.padding(horizontal = 14.dp, vertical = 6.dp))
+        Text(action, color = OnRed, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clip(RoundedCornerShape(99.dp)).background(Red).clickable { onAction() }.padding(horizontal = 14.dp, vertical = 6.dp))
     }
 }
 

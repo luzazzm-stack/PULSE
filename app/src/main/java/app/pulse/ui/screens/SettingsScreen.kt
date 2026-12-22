@@ -58,6 +58,7 @@ fun SettingsScreen(
     s: AppSettings,
     completedDownloads: Int,
     connected: Boolean,
+    sessionExpired: Boolean,
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
     onBack: () -> Unit,
@@ -89,8 +90,12 @@ fun SettingsScreen(
                 if (connected) {
                     Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("Connected", color = Tx0, fontSize = 15.sp)
+                            Text(if (sessionExpired) "Signed out by YouTube" else "Connected", color = Tx0, fontSize = 15.sp)
                             Text("Your YouTube Music account", color = Tx2, fontSize = 12.sp)
+                        }
+                        if (sessionExpired) {
+                            Text("Sign in", color = Tx0, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.clickable { onConnect() })
+                            Spacer(Modifier.width(16.dp))
                         }
                         Text("Disconnect", color = Red, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.clickable { onDisconnect() })
                     }
