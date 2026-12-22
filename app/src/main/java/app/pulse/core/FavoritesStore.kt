@@ -1,6 +1,7 @@
 package app.pulse.core
 
 import android.content.Context
+import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,7 +21,9 @@ object FavoritesStore {
     fun init(context: Context) {
         if (loaded) return
         file = File(context.filesDir, "favorites.json")
-        _liked.value = runCatching { load() }.getOrDefault(emptySet())
+        _liked.value = file.readOrSetAside(
+            { e, aside -> Log.e("PULSE", "favorites.json unreadable — kept as ${aside.name}", e) }, ::parse,
+        ) ?: emptySet()
         loaded = true
     }
 
@@ -44,13 +47,14 @@ object FavoritesStore {
         persist()
     }
 
+    @Synchronized
     private fun persist() {
-        runCatching { file.writeText(JSONArray(_liked.value.toList()).toString()) }
+        runCatching { file.writeTextAtomically(JSONArray(_liked.value.toList()).toString()) }
+            .onFailure { e -> Log.e("PULSE", "likes save failed", e) }
     }
 
-    private fun load(): Set<String> {
-        if (!file.exists()) return emptySet()
-        val a = JSONArray(file.readText())
+    private fun parse(json: String): Set<String> {
+        val a = JSONArray(json)
         return (0 until a.length()).map { a.getString(it) }.toSet()
     }
 }

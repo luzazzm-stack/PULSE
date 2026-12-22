@@ -1,6 +1,7 @@
 package app.pulse.core
 
 import android.content.Context
+import android.util.Log
 import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -26,7 +27,9 @@ object PlaylistStore {
     fun init(context: Context) {
         if (loaded) return
         storeFile = File(context.filesDir, "playlists.json")
-        _playlists.value = runCatching { load() }.getOrDefault(emptyList())
+        _playlists.value = storeFile.readOrSetAside(
+            { e, aside -> Log.e("PULSE", "playlists.json unreadable — kept as ${aside.name}", e) }, ::parse,
+        ) ?: emptyList()
         loaded = true
     }
 
@@ -51,6 +54,7 @@ object PlaylistStore {
         persist()
     }
 
+    @Synchronized
     private fun persist() {
         val arr = JSONArray()
         _playlists.value.forEach { p ->
@@ -63,12 +67,12 @@ object PlaylistStore {
             }
             arr.put(JSONObject().apply { put("id", p.id); put("name", p.name); put("tracks", tracks) })
         }
-        runCatching { storeFile.writeText(arr.toString()) }
+        runCatching { storeFile.writeTextAtomically(arr.toString()) }
+            .onFailure { e -> Log.e("PULSE", "playlists save failed", e) }
     }
 
-    private fun load(): List<Playlist> {
-        if (!storeFile.exists()) return emptyList()
-        val arr = JSONArray(storeFile.readText())
+    private fun parse(json: String): List<Playlist> {
+        val arr = JSONArray(json)
         return (0 until arr.length()).map { i ->
             val p = arr.getJSONObject(i)
             val tArr = p.optJSONArray("tracks") ?: JSONArray()
